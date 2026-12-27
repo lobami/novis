@@ -10,13 +10,18 @@ ifeq ($(strip $(CXX)),)
 CXX := c++
 endif
 
+# The directory of THIS Makefile, not the directory make was invoked from.
+# $(CURDIR) is the invocation directory, so `make -f /path/to/novis/Makefile`
+# from elsewhere would bake the wrong source path into the binary.
+NOVIS_ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+
 # NOVIS_SRC_DIR is baked into the binary so the native/LLVM/Wasm backends
 # can find the runtime headers (nv_runtime.h, evaluator.h) no matter which
 # directory the compiler is invoked from. Without it, "novis build" only
 # worked from the repository root because the backends passed a literal
 # "-Isrc".
 CXXFLAGS = -std=c++17 -Wall -Wextra -O2 -Isrc \
-           -DNOVIS_SRC_DIR='"$(CURDIR)/src"'
+           -DNOVIS_SRC_DIR='"$(NOVIS_ROOT)/src"'
 
 # All non-main modules are header-only — only main.cpp is compiled. This is
 # the whole point of the header-only layout: zero link-time work, and edits
@@ -71,4 +76,10 @@ clean:
 test: $(TARGET)
 	bash tests/run_tests.sh
 
-.PHONY: all clean test
+# Prints the runtime-header directory that gets baked into the binary. It is
+# derived from the location of THIS Makefile, so it stays correct no matter
+# which directory make was invoked from.
+print-novis-src-dir:
+	@echo $(NOVIS_ROOT)/src
+
+.PHONY: all clean test print-novis-src-dir

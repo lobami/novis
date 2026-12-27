@@ -90,6 +90,17 @@ inline std::string rstrip_newlines(std::string s) {
     return s;
 }
 
+// Quote a path so it can be embedded in a shell command line.
+inline std::string shell_quote(const std::string& path) {
+    std::string out = "'";
+    for (char c : path) {
+        if (c == '\'') out += "'\\''";
+        else out += c;
+    }
+    out += "'";
+    return out;
+}
+
 // Resolve a program name to a path using the shell's PATH lookup.
 // Returns "" when the program cannot be found or is not executable.
 inline std::string which(const std::string& name) {
@@ -98,7 +109,10 @@ inline std::string which(const std::string& name) {
         // An explicit path: it is used as-is when executable.
         return (::access(name.c_str(), X_OK) == 0) ? name : "";
     }
-    FILE* p = popen(("command -v " + name + " 2>/dev/null").c_str(), "r");
+    // The name comes from the environment (NOVIS_CXX / NOVIS_CLANG / CXX),
+    // so it must be quoted: an unquoted name containing shell metacharacters
+    // would be executed by the shell rather than looked up.
+    FILE* p = popen(("command -v " + shell_quote(name) + " 2>/dev/null").c_str(), "r");
     if (!p) return "";
     char buf[4096];
     std::string out;
@@ -121,17 +135,6 @@ inline std::vector<std::string> glob_paths(const std::string& pattern) {
         if (!line.empty()) out.push_back(line);
     }
     pclose(p);
-    return out;
-}
-
-// Quote a path so it can be embedded in a shell command line.
-inline std::string shell_quote(const std::string& path) {
-    std::string out = "'";
-    for (char c : path) {
-        if (c == '\'') out += "'\\''";
-        else out += c;
-    }
-    out += "'";
     return out;
 }
 
@@ -328,6 +331,27 @@ inline std::string missing_toolchain_message(const std::string& backend,
 class ToolchainMissing : public std::runtime_error {
 public:
     explicit ToolchainMissing(const std::string& what) : std::runtime_error(what) {}
+};
+
+// ---------------------------------------------------------------------------
+// Raised when the compiler was found and ran, but the compilation failed.
+// ---------------------------------------------------------------------------
+// The compiler's own exit code is carried along so the driver can propagate
+// it verbatim. A generic std::runtime_error would lose it, and the driver
+// would have to invent one - which is how a failing build ended up looking
+// like any other error to the caller. The code is kept separate from
+// kToolchainMissing (8): "there is no compiler" and "the compiler said no"
+// are different situations and callers can tell them apart.
+class CompileFailed : public std::runtime_error {
+public:
+    CompileFailed(const std::string& what, int exit_code)
+        : std::runtime_error(what), exit_code_(exit_code) {}
+
+    // The exit code the compiler itself reported.
+    int exit_code() const { return exit_code_; }
+
+private:
+    int exit_code_;
 };
 
 // ---------------------------------------------------------------------------

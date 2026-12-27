@@ -526,6 +526,12 @@ int main(int argc, char** argv) {
             // source-annotated error frame, and use a dedicated exit code.
             std::cerr << ex.what();
             return novis_toolchain::kToolchainMissing;
+        } catch (const novis_toolchain::CompileFailed& ex) {
+            // The compiler ran and failed: report its own exit code so the
+            // caller sees exactly what the compiler reported.
+            SourceFile file(input_path, source);
+            std::cerr << file.render_error(ex.what());
+            return ex.exit_code();
         } catch (const std::exception& ex) {
             SourceFile file(input_path, source);
             std::cerr << file.render_error(ex.what());

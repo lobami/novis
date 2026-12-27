@@ -579,7 +579,10 @@ public:
         int wait_status = pclose(pipe);
         int rc = novis_toolchain::exit_code_from_wait_status(wait_status);
         if (rc != 0) {
-            throw std::runtime_error("native compile failed:\n" + compiler_output);
+            // Carry the compiler's own exit code so the driver can propagate
+            // it instead of collapsing every compile failure into 1.
+            throw novis_toolchain::CompileFailed(
+                "native compile failed:\n" + compiler_output, rc);
         }
         return bin_path;
     }

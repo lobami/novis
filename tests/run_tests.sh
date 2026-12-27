@@ -238,6 +238,59 @@ if [[ "$rc" -ne 42 ]]; then
   exit 1
 fi
 
+# The same must hold for the NATIVE backend: the compiler's own exit code
+# has to reach the caller. A generic error used to collapse it to 1, so a
+# caller could not tell a compile failure apart from any other error.
+cat >"$NOVIS_TMP/failing-cxx" <<'FAKEEOF'
+#!/usr/bin/env bash
+echo "synthetic native compiler failure" >&2
+exit 42
+FAKEEOF
+chmod +x "$NOVIS_TMP/failing-cxx"
+
+set +e
+NOVIS_CXX="$NOVIS_TMP/failing-cxx" "$NOVIS" build "$ROOT/tests/llvm_smoke.novis" \
+  >/tmp/novis_tc_native_fail.out 2>&1
+rc=$?
+set -e
+if [[ "$rc" -ne 42 ]]; then
+  echo "a failing native compiler should propagate its exit code, got $rc" >&2
+  cat /tmp/novis_tc_native_fail.out >&2
+  exit 1
+fi
+
+# A compiler name that comes from the environment must not be interpreted as
+# shell code: the lookup has to quote it. The marker file is the evidence -
+# if the name were executed by the shell, the file would exist.
+mkdir -p "$NOVIS_TMP/inject"
+marker="$NOVIS_TMP/inject/injected_marker"
+set +e
+# The name deliberately has no slash in it, so the lookup takes the PATH
+# branch (the branch that used to hand the name to the shell unquoted).
+( cd "$NOVIS_TMP/inject" && NOVIS_CXX="g++ ; touch injected_marker" \
+    "$NOVIS" build "$ROOT/tests/llvm_smoke.novis" ) \
+  >/tmp/novis_tc_inject.out 2>&1
+rc=$?
+set -e
+if [[ -e "$marker" ]]; then
+  echo "the compiler name from the environment was executed by the shell" >&2
+  cat /tmp/novis_tc_inject.out >&2
+  exit 1
+fi
+if [[ "$rc" -ne 8 ]]; then
+  echo "an unusable NOVIS_CXX should exit 8, got $rc" >&2
+  cat /tmp/novis_tc_inject.out >&2
+  exit 1
+fi
+
+# The baked-in runtime-header directory must point at the source tree of
+# THIS Makefile, not at the directory make was invoked from.
+baked="$(cd "$NOVIS_TMP" && make -s -f "$ROOT/Makefile" print-novis-src-dir 2>/dev/null || true)"
+if [[ "$baked" != "$ROOT/src" ]]; then
+  echo "the Makefile baked the wrong runtime-header directory: '$baked' (expected '$ROOT/src')" >&2
+  exit 1
+fi
+
 # The native backend must build and run from any working directory: the
 # runtime headers used to be found through a cwd-relative "-Isrc".
 NOVIS_NATIVE_CXX="${NOVIS_CXX:-}"
