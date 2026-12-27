@@ -27,6 +27,7 @@
 #include "evaluator.h"
 #include "lexer.h"
 #include "parser.h"
+#include "toolchain.h"
 #include "typechecker.h"
 
 class NativeCompiler {
@@ -556,16 +557,32 @@ public:
                           "-lopenblas ";
         }
 
-        std::string cmd = "clang++ -std=c++17 -O2 -Isrc -o " + bin_path
+        // Locate a C++17 driver. Any driver works here (g++ builds the
+        // generated code just as well as clang++), so the search order is
+        // $NOVIS_CXX, $CXX, clang++, g++, c++.
+        std::string cxx = novis_toolchain::require_cxx_compiler();
+
+        // Resolve the runtime headers to an absolute directory: a literal
+        // "-Isrc" only works when Novis happens to be run from the
+        // repository root.
+        std::string include_dir = novis_toolchain::require_include_dir();
+
+        std::string cmd = novis_toolchain::quote_arg(cxx)
+                        + " -std=c++17 -O2 -I" + novis_toolchain::quote_arg(include_dir)
+                        + " -o " + bin_path
                         + " " + src_path + link_flags + " 2>&1";
         FILE* pipe = popen(cmd.c_str(), "r");
         if (!pipe) throw std::runtime_error("popen failed");
         std::string compiler_output;
         char buf[1024];
         while (std::fgets(buf, sizeof(buf), pipe)) compiler_output += buf;
-        int rc = pclose(pipe);
+        int wait_status = pclose(pipe);
+        int rc = novis_toolchain::exit_code_from_wait_status(wait_status);
         if (rc != 0) {
-            throw std::runtime_error("native compile failed:\n" + compiler_output);
+            // Carry the compiler's own exit code so the driver can propagate
+            // it instead of collapsing every compile failure into 1.
+            throw novis_toolchain::CompileFailed(
+                "native compile failed:\n" + compiler_output, rc);
         }
         return bin_path;
     }

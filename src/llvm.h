@@ -32,6 +32,7 @@
 #include "evaluator.h"
 #include "native.h"
 #include "parser.h"
+#include "toolchain.h"
 #include "typechecker.h"
 
 class LLVMDriver {
@@ -51,15 +52,23 @@ public:
         std::string cpp_path = tmpl_cpp;
         std::ofstream(cpp_path) << cpp;
 
+        // Locate an LLVM-capable driver. The LLVM backends need clang
+        // specifically: -emit-llvm is a clang flag that GCC does not have.
+        std::string clang = novis_toolchain::require_llvm_compiler("llvm");
+        std::string include_dir = novis_toolchain::require_include_dir();
+
         // Write the .ll next to the source for visibility: foo.novis -> foo.ll
         std::string ll_path = src_path + ".ll";
-        std::string cmd = "clang++ -std=c++17 -O2 -emit-llvm -S -Isrc "
-                        + cpp_path + " -o " + ll_path + " 2>&1";
+        std::string cmd = novis_toolchain::quote_arg(clang)
+                        + " -std=c++17 -O2 -emit-llvm -S"
+                        + " -I" + novis_toolchain::quote_arg(include_dir)
+                        + " " + cpp_path + " -o " + ll_path + " 2>&1";
         FILE* p = popen(cmd.c_str(), "r");
         if (!p) return 4;
         char buf[4096]; std::string log;
         while (std::fgets(buf, sizeof(buf), p)) log += buf;
-        int rc = pclose(p);
+        int wait_status = pclose(p);
+        int rc = novis_toolchain::exit_code_from_wait_status(wait_status);
         if (rc != 0) {
             std::fprintf(stderr, "error: clang -emit-llvm failed:\n%s\n", log.c_str());
             return rc;
@@ -95,34 +104,43 @@ public:
         ::close(bin_p);
         std::string bin_path = std::string(tmpl_bin) + ".out";
 
+        // Locate an LLVM-capable driver and the runtime headers.
+        std::string clang = novis_toolchain::require_llvm_compiler("llvm");
+        std::string include_dir = novis_toolchain::require_include_dir();
+
         // Step 1: clang -emit-llvm -S to lower C++ to textual IR
-        std::string cmd1 = "clang++ -std=c++17 -O2 -emit-llvm -S -Isrc "
-                         + cpp_path + " -o " + ll_path + " 2>&1";
+        std::string cmd1 = novis_toolchain::quote_arg(clang)
+                         + " -std=c++17 -O2 -emit-llvm -S"
+                         + " -I" + novis_toolchain::quote_arg(include_dir)
+                         + " " + cpp_path + " -o " + ll_path + " 2>&1";
         FILE* p1 = popen(cmd1.c_str(), "r");
         if (!p1) return 6;
         char buf[4096]; std::string log1;
         while (std::fgets(buf, sizeof(buf), p1)) log1 += buf;
-        int rc1 = pclose(p1);
+        int wait1 = pclose(p1);
+        int rc1 = novis_toolchain::exit_code_from_wait_status(wait1);
         if (rc1 != 0) {
             std::fprintf(stderr, "error: clang -emit-llvm failed:\n%s\n", log1.c_str());
             return rc1;
         }
 
         // Step 2: clang -x ir to assemble IR into a native executable
-        std::string cmd2 = "clang++ -std=c++17 -O2 -x ir "
+        std::string cmd2 = novis_toolchain::quote_arg(clang)
+                         + " -std=c++17 -O2 -x ir "
                          + ll_path + " -o " + bin_path + " 2>&1";
         FILE* p2 = popen(cmd2.c_str(), "r");
         if (!p2) return 7;
         std::string log2;
         while (std::fgets(buf, sizeof(buf), p2)) log2 += buf;
-        int rc2 = pclose(p2);
+        int wait2 = pclose(p2);
+        int rc2 = novis_toolchain::exit_code_from_wait_status(wait2);
         if (rc2 != 0) {
             std::fprintf(stderr, "error: clang -x ir failed:\n%s\n", log2.c_str());
             return rc2;
         }
 
         // Step 3: run it
-        return std::system(bin_path.c_str());
+        return novis_toolchain::exit_code_from_wait_status(std::system(bin_path.c_str()));
     }
 
 private:

@@ -1,5 +1,27 @@
-CXX = clang++
-CXXFLAGS = -std=c++17 -Wall -Wextra -O2 -Isrc
+# GNU Make predefines CXX=g++ for C++ rules, so a plain `CXX ?=` would never
+# take effect. Only auto-detect when the value is Make's built-in default;
+# an explicit `make CXX=...` or an exported CXX always wins.
+ifeq ($(origin CXX), default)
+CXX := $(shell for c in clang++ g++ c++; do \
+          command -v $$c >/dev/null 2>&1 && { echo $$c; break; }; \
+        done)
+endif
+ifeq ($(strip $(CXX)),)
+CXX := c++
+endif
+
+# The directory of THIS Makefile, not the directory make was invoked from.
+# $(CURDIR) is the invocation directory, so `make -f /path/to/novis/Makefile`
+# from elsewhere would bake the wrong source path into the binary.
+NOVIS_ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+
+# NOVIS_SRC_DIR is baked into the binary so the native/LLVM/Wasm backends
+# can find the runtime headers (nv_runtime.h, evaluator.h) no matter which
+# directory the compiler is invoked from. Without it, "novis build" only
+# worked from the repository root because the backends passed a literal
+# "-Isrc".
+CXXFLAGS = -std=c++17 -Wall -Wextra -O2 -Isrc \
+           -DNOVIS_SRC_DIR='"$(NOVIS_ROOT)/src"'
 
 # All non-main modules are header-only — only main.cpp is compiled. This is
 # the whole point of the header-only layout: zero link-time work, and edits
@@ -18,7 +40,13 @@ ZYNTA_SRC = src/zynta_runtime.cpp \
             ../zynta/src/zynta_db.cpp
 CXXFLAGS += -I../zynta/include -DNOVIS_HAS_ZYNTA
 # SQLite is the default fallback (no extra flags if pkg-config finds it).
-ZYNTA_LIBS := $(shell pkg-config --libs sqlite3 2>/dev/null || echo "-lsqlite3")
+# Both cflags and libs are needed: a non-system SQLite install (e.g. a
+# homebrew/deps prefix) keeps sqlite3.h outside the default include path,
+# so linking alone is not enough to compile zynta_db.cpp.
+SQLITE_CFLAGS := $(shell pkg-config --cflags sqlite3 2>/dev/null)
+SQLITE_LIBS := $(shell pkg-config --libs sqlite3 2>/dev/null || echo "-lsqlite3")
+CXXFLAGS += $(SQLITE_CFLAGS)
+ZYNTA_LIBS := $(SQLITE_LIBS)
 # Postgres and MySQL are added when their headers are present.
 ifeq ($(wildcard /opt/homebrew/opt/libpq/include/libpq-fe.h),)
 else
@@ -48,4 +76,10 @@ clean:
 test: $(TARGET)
 	bash tests/run_tests.sh
 
-.PHONY: all clean test
+# Prints the runtime-header directory that gets baked into the binary. It is
+# derived from the location of THIS Makefile, so it stays correct no matter
+# which directory make was invoked from.
+print-novis-src-dir:
+	@echo $(NOVIS_ROOT)/src
+
+.PHONY: all clean test print-novis-src-dir
