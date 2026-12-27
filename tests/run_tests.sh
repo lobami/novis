@@ -116,21 +116,155 @@ if [[ "$(cat /tmp/novis_async_p.out)" != $'499999500000\n499999500000\n499999500
 fi
 
 # -- LLVM backend -----------------------------------------------------------
+# The LLVM backend needs a clang driver. On a host without one the backend
+# must fail loudly with the dedicated toolchain exit code (8) instead of
+# pretending to succeed, so the missing-toolchain path is always asserted
+# and the pipeline itself is only exercised when a clang is available.
+NOVIS_CLANG_BIN="${NOVIS_CLANG:-}"
+if [[ -z "$NOVIS_CLANG_BIN" ]]; then
+  for cand in clang++ clang; do
+    if command -v "$cand" >/dev/null 2>&1; then NOVIS_CLANG_BIN="$cand"; break; fi
+  done
+fi
+if [[ -z "$NOVIS_CLANG_BIN" ]]; then
+  for cand in /usr/lib/llvm-*/bin/clang++; do
+    if [[ -x "$cand" ]]; then NOVIS_CLANG_BIN="$cand"; break; fi
+  done
+fi
+
 "$NOVIS" check "$ROOT/tests/llvm_smoke.novis" >/dev/null
-"$NOVIS" llvm  "$ROOT/tests/llvm_smoke.novis" >/tmp/novis_llvm.out
-if [[ "$(cat /tmp/novis_llvm.out)" != "42" ]]; then
-  echo "llvm pipeline output mismatch" >&2
-  cat /tmp/novis_llvm.out >&2
+
+if [[ -n "$NOVIS_CLANG_BIN" ]]; then
+  export NOVIS_CLANG="$NOVIS_CLANG_BIN"
+  "$NOVIS" llvm  "$ROOT/tests/llvm_smoke.novis" >/tmp/novis_llvm.out
+  if [[ "$(cat /tmp/novis_llvm.out)" != "42" ]]; then
+    echo "llvm pipeline output mismatch" >&2
+    cat /tmp/novis_llvm.out >&2
+    exit 1
+  fi
+  "$NOVIS" emit-llvm "$ROOT/tests/llvm_smoke.novis" >/dev/null
+  if [[ ! -s "$ROOT/tests/llvm_smoke.novis.ll" ]]; then
+    echo "emit-llvm did not write a .ll file" >&2
+    exit 1
+  fi
+  if ! head -3 "$ROOT/tests/llvm_smoke.novis.ll" | grep -q "ModuleID"; then
+    echo "emit-llvm output is not valid LLVM IR header" >&2
+    exit 1
+  fi
+else
+  echo "novis tests: skipping the LLVM pipeline (no clang driver found)" >&2
+  # Without a clang the backend must exit with the dedicated toolchain
+  # code and an actionable diagnostic.
+  set +e
+  "$NOVIS" llvm "$ROOT/tests/llvm_smoke.novis" >/tmp/novis_llvm_missing.out 2>&1
+  rc=$?
+  set -e
+  if [[ "$rc" -ne 8 ]]; then
+    echo "llvm without a clang should exit 8, got $rc" >&2
+    cat /tmp/novis_llvm_missing.out >&2
+    exit 1
+  fi
+  if ! grep -q "no usable C++ compiler found" /tmp/novis_llvm_missing.out; then
+    echo "llvm without a clang should explain the missing toolchain" >&2
+    cat /tmp/novis_llvm_missing.out >&2
+    exit 1
+  fi
+  unset NOVIS_CLANG
+fi
+
+# -- Toolchain discovery and backend exit codes -----------------------------
+# A host without a compiler must produce a clear diagnostic and the
+# dedicated exit code 8 - not a raw shell error, and not a success.
+NOVIS_TMP="$(mktemp -d)"
+trap 'rm -rf "$NOVIS_TMP"' EXIT
+
+set +e
+NOVIS_CLANG="$NOVIS_TMP/does-not-exist" "$NOVIS" emit-llvm "$ROOT/tests/llvm_smoke.novis" \
+  >/tmp/novis_tc_clang.out 2>&1
+rc=$?
+set -e
+if [[ "$rc" -ne 8 ]]; then
+  echo "emit-llvm with a broken NOVIS_CLANG should exit 8, got $rc" >&2
+  cat /tmp/novis_tc_clang.out >&2
   exit 1
 fi
-"$NOVIS" emit-llvm "$ROOT/tests/llvm_smoke.novis" >/dev/null
-if [[ ! -s "$ROOT/tests/llvm_smoke.novis.ll" ]]; then
-  echo "emit-llvm did not write a .ll file" >&2
+if ! grep -q "NOVIS_CLANG" /tmp/novis_tc_clang.out; then
+  echo "the diagnostic should name the NOVIS_CLANG override" >&2
+  cat /tmp/novis_tc_clang.out >&2
   exit 1
 fi
-if ! head -3 "$ROOT/tests/llvm_smoke.novis.ll" | grep -q "ModuleID"; then
-  echo "emit-llvm output is not valid LLVM IR header" >&2
+if ! grep -q "not an executable compiler driver" /tmp/novis_tc_clang.out; then
+  echo "the diagnostic should say the override is not executable" >&2
+  cat /tmp/novis_tc_clang.out >&2
   exit 1
+fi
+
+# An explicit override is authoritative: Novis must not silently fall back
+# to a different compiler when the requested one is unusable.
+set +e
+NOVIS_CXX="$NOVIS_TMP/does-not-exist" "$NOVIS" build "$ROOT/tests/llvm_smoke.novis" \
+  >/tmp/novis_tc_cxx.out 2>&1
+rc=$?
+set -e
+if [[ "$rc" -ne 8 ]]; then
+  echo "build with a broken NOVIS_CXX should exit 8, got $rc" >&2
+  cat /tmp/novis_tc_cxx.out >&2
+  exit 1
+fi
+if ! grep -q "NOVIS_CXX" /tmp/novis_tc_cxx.out; then
+  echo "the diagnostic should name the NOVIS_CXX override" >&2
+  cat /tmp/novis_tc_cxx.out >&2
+  exit 1
+fi
+
+# A failing compiler must make the command fail. The exit status of the
+# child process used to be masked to 0 by the low 8 bits of the wait
+# status, so a broken build looked like a success to every caller.
+cat >"$NOVIS_TMP/failing-clang" <<'FAKEEOF'
+#!/usr/bin/env bash
+echo "synthetic compiler failure" >&2
+exit 42
+FAKEEOF
+chmod +x "$NOVIS_TMP/failing-clang"
+
+set +e
+NOVIS_CLANG="$NOVIS_TMP/failing-clang" "$NOVIS" emit-llvm "$ROOT/tests/llvm_smoke.novis" \
+  >/tmp/novis_tc_fail.out 2>&1
+rc=$?
+set -e
+if [[ "$rc" -ne 42 ]]; then
+  echo "a failing compiler should propagate its exit code, got $rc" >&2
+  cat /tmp/novis_tc_fail.out >&2
+  exit 1
+fi
+
+# The native backend must build and run from any working directory: the
+# runtime headers used to be found through a cwd-relative "-Isrc".
+NOVIS_NATIVE_CXX="${NOVIS_CXX:-}"
+if [[ -z "$NOVIS_NATIVE_CXX" ]]; then
+  for cand in g++ clang++ c++; do
+    if command -v "$cand" >/dev/null 2>&1; then NOVIS_NATIVE_CXX="$cand"; break; fi
+  done
+fi
+if [[ -n "$NOVIS_NATIVE_CXX" ]]; then
+  mkdir -p "$NOVIS_TMP/elsewhere"
+  set +e
+  ( cd "$NOVIS_TMP/elsewhere" && NOVIS_CXX="$NOVIS_NATIVE_CXX" "$NOVIS" build "$ROOT/tests/llvm_smoke.novis" ) \
+    >/tmp/novis_tc_cwd.out 2>&1
+  rc=$?
+  set -e
+  if [[ "$rc" -ne 0 ]]; then
+    echo "native build from another directory should succeed, got $rc" >&2
+    cat /tmp/novis_tc_cwd.out >&2
+    exit 1
+  fi
+  if [[ "$(cat /tmp/novis_tc_cwd.out)" != "42" ]]; then
+    echo "native build from another directory produced the wrong output" >&2
+    cat /tmp/novis_tc_cwd.out >&2
+    exit 1
+  fi
+else
+  echo "novis tests: skipping the native build check (no C++ compiler found)" >&2
 fi
 
 # -- Structs + Dict literals (Phase-1 of zynta web framework) -------------
@@ -222,8 +356,9 @@ fi
 # diagnostic — never a crash. We just require the driver exit cleanly
 # with a non-zero status and emit a message about the toolchain.
 "$NOVIS" wasm "$ROOT/tests/llvm_smoke.novis" >/tmp/novis_wasm.out 2>&1 || true
-# Must mention either a real Wasm diagnostic OR successfully run the .wasm
-if ! grep -qE "wasm32|wasi-sdk|brew install|^42" /tmp/novis_wasm.out; then
+# Must mention either a real Wasm diagnostic, the missing-toolchain
+# diagnostic, or successfully run the .wasm
+if ! grep -qE "wasm32|wasi-sdk|brew install|no usable C\+\+ compiler found|^42" /tmp/novis_wasm.out; then
   echo "wasm driver produced unexpected output" >&2
   cat /tmp/novis_wasm.out >&2
   exit 1

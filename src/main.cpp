@@ -26,6 +26,7 @@
 #include "native.h"
 #include "parser.h"
 #include "token.h"
+#include "toolchain.h"
 #include "typechecker.h"
 #include "llvm.h"
 #include "wasm.h"
@@ -325,6 +326,10 @@ void print_help() {
 } // namespace
 
 int main(int argc, char** argv) {
+    // Remember where the binary lives so the backends can locate the
+    // runtime headers relative to it, no matter the current directory.
+    novis_toolchain::set_executable_path(argc > 0 ? argv[0] : "");
+
     if (argc <= 1) {
         run_repl();
         return 0;
@@ -339,9 +344,19 @@ int main(int argc, char** argv) {
     if (command == "llvm" || command == "emit-llvm" || command == "wasm") {
         if (argc < 3) { std::fprintf(stderr, "error: %s expects a file\n", command.c_str()); return 1; }
         std::string in_path = argv[2];
-        if (command == "emit-llvm") return LLVMDriver{}.emit_llvm(in_path);
-        if (command == "llvm")     return LLVMDriver{}.run(in_path);
-        if (command == "wasm")     return WasmDriver{}.run(in_path);
+        // A missing or unusable toolchain is reported with its own exit
+        // code so scripts can tell it apart from a compilation failure.
+        try {
+            if (command == "emit-llvm") return LLVMDriver{}.emit_llvm(in_path);
+            if (command == "llvm")     return LLVMDriver{}.run(in_path);
+            if (command == "wasm")     return WasmDriver{}.run(in_path);
+        } catch (const novis_toolchain::ToolchainMissing& ex) {
+            std::fprintf(stderr, "%s\n", ex.what());
+            return novis_toolchain::kToolchainMissing;
+        } catch (const std::exception& ex) {
+            std::fprintf(stderr, "error: %s\n", ex.what());
+            return 1;
+        }
     }
 
 #ifdef NOVIS_HAS_ZYNTA
@@ -503,7 +518,14 @@ int main(int argc, char** argv) {
             std::string bin = NativeDriver::build(source, input_path);
             std::string cmd = bin;
             int rc = std::system(cmd.c_str());
-            return rc == 0 ? 0 : 1;
+            // Propagate the program's own exit code instead of collapsing
+            // every failure into 1.
+            return novis_toolchain::exit_code_from_wait_status(rc);
+        } catch (const novis_toolchain::ToolchainMissing& ex) {
+            // No usable compiler on this host: report it plainly, without a
+            // source-annotated error frame, and use a dedicated exit code.
+            std::cerr << ex.what();
+            return novis_toolchain::kToolchainMissing;
         } catch (const std::exception& ex) {
             SourceFile file(input_path, source);
             std::cerr << file.render_error(ex.what());

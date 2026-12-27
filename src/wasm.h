@@ -35,6 +35,7 @@
 #include "evaluator.h"
 #include "native.h"
 #include "parser.h"
+#include "toolchain.h"
 #include "typechecker.h"
 
 class WasmDriver {
@@ -96,36 +97,39 @@ public:
         // we use is header-only. The wasm_stub provides the few C symbols
         // (printf, putchar, puts) we touch.
         //
-        // We prefer the Homebrew llvm@22 clang because the Apple system
-        // clang doesn't ship the wasm32 target.
-        std::string clang_bin = "clang++";
-        if (std::system("command -v /opt/homebrew/opt/llvm@22/bin/clang++ >/dev/null 2>&1") == 0) {
-            clang_bin = "/opt/homebrew/opt/llvm@22/bin/clang++";
-        }
-        std::string cmd = clang_bin + " --target=wasm32-unknown-unknown "
+        // Locate an LLVM-capable driver. Homebrew LLVM is preferred
+        // because Apple's system clang does not ship the wasm32 target.
+        std::string clang_bin = novis_toolchain::require_llvm_compiler("wasm", true);
+        std::string include_dir = novis_toolchain::require_include_dir();
+        std::string stub_path = include_dir + "/wasm_stub.cpp";
+        std::string cmd = novis_toolchain::quote_arg(clang_bin)
+                        + " --target=wasm32-unknown-unknown "
                         "-O2 -std=c++17 -nostdlib++ "
                         "-Wl,--no-entry "
                         "-Wl,--export=main -Wl,--export=host_print "
                         "-Wl,--export=__wasm_call_ctors "
                         "-Wl,--allow-undefined -fno-exceptions "
-                        "-Isrc "
-                        + cpp_path + " src/wasm_stub.cpp "
+                        "-I" + novis_toolchain::quote_arg(include_dir) + " "
+                        + cpp_path + " " + novis_toolchain::quote_arg(stub_path) + " "
                         + " -o " + wasm_path + " 2>&1";
         FILE* p = popen(cmd.c_str(), "r");
         if (!p) return 6;
         char buf[4096]; std::string log;
         while (std::fgets(buf, sizeof(buf), p)) log += buf;
-        int rc = pclose(p);
+        int wait_status = pclose(p);
+        int rc = novis_toolchain::exit_code_from_wait_status(wait_status);
         if (rc != 0) {
             if (log.find("wasm32") != std::string::npos &&
                 log.find("No available targets") != std::string::npos) {
                 std::fprintf(stderr,
-                    "error: clang on this machine does not ship the wasm32 target.\n"
-                    "       Install one of:\n"
-                    "         brew install llvm          # adds wasm32 to the LLVM clang\n"
-                    "         brew install wabt          # adds wasm2wat and wat2wasm CLI\n"
-                    "         brew install wabt/wasi-sdk/wasi-sdk   # full wasi-sysroot\n"
-                    "       Then re-run: novis wasm %s\n", src_path.c_str());
+                    "error: the clang on this machine does not ship the wasm32 target.\n"
+                    "       compiler: %s\n"
+                    "       Install an LLVM that ships wasm32, e.g.:\n"
+                    "         brew install llvm          # macOS\n"
+                    "         apt-get install clang      # Debian/Ubuntu\n"
+                    "       or point Novis at one:\n"
+                    "         NOVIS_CLANG=/path/to/clang++ novis wasm %s\n",
+                    clang_bin.c_str(), src_path.c_str());
             } else {
                 std::fprintf(stderr, "error: clang wasm32 build failed:\n%s\n", log.c_str());
             }
@@ -135,7 +139,7 @@ public:
         // Step 2: node runs the shim which loads the .wasm
         std::string runcmd = "node " + shim_path + " 2>&1";
         int rrc = std::system(runcmd.c_str());
-        return rrc;
+        return novis_toolchain::exit_code_from_wait_status(rrc);
     }
 
 private:
