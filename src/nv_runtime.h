@@ -288,6 +288,10 @@ inline Value nv_shape(const Value& a) {
 inline Value nv_len(const Value& a) {
     if (std::holds_alternative<std::string>(a)) return Value{static_cast<int64_t>(std::get<std::string>(a).size())};
     if (std::holds_alternative<Tensor>(a))      return Value{static_cast<int64_t>(std::get<Tensor>(a).data.size())};
+    if (std::holds_alternative<ListPtr>(a)) {
+        const auto& lp = std::get<ListPtr>(a);
+        return Value{static_cast<int64_t>(lp ? lp->items.size() : 0)};
+    }
     throw std::runtime_error("nv_len: unsupported type");
 }
 

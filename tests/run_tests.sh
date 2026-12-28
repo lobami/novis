@@ -433,8 +433,10 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
 
     # End to end over HTTP: the route returns the rows as JSON and a
     # broken query becomes a 500 with the database message.
-    rm -f /tmp/novis_zynta_db_api.db
-    ZYNTA_DB_URL=sqlite:///tmp/novis_zynta_db_api.db \
+    # A private file per run: a fixed path would collide with a stale
+    # database from an earlier run (or with another job on the same box).
+    DB_FILE="$(mktemp /tmp/novis_zynta_db_api.XXXXXX.db)"
+    ZYNTA_DB_URL="sqlite://$DB_FILE" \
         "$NOVIS" zynta-serve "$ROOT/tests/zynta_db_api.zynta" >/tmp/novis_zynta_db_api.log 2>&1 &
     DB_API_PID=$!
     for i in 1 2 3 4 5 6; do
@@ -460,7 +462,7 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     fi
     kill $DB_API_PID 2>/dev/null || true
     wait $DB_API_PID 2>/dev/null || true
-    rm -f /tmp/novis_zynta_db_api.db
+    rm -f "$DB_FILE"
 fi
 
 # -- Wasm backend (smoke: must run the driver without crashing) -----------
