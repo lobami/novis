@@ -342,7 +342,7 @@ inline int zynta_run(int app, const std::string& host, int port) {
             ::Value req_val{d};
             auto ev = active_evaluator();
             if (!ev) {
-                return zynta::Response::json(500, "Internal Server Error",
+                return zynta::Response::json(500,
                     zynta::Value::make_string("no active novis evaluator"));
             }
             try {
@@ -359,12 +359,16 @@ inline int zynta_run(int app, const std::string& host, int port) {
                         dd.erase(it2);
                     }
                 }
-                return zynta::Response::json(status, status == 200 ? "OK" : "Created", zv);
+                // The reason phrase has to be the one that goes with the
+                // status code. The old code answered every non-200 status
+                // with "Created", so a handler that reported a missing
+                // resource told the client "404 Created".
+                return zynta::Response::json(status, zv);
             } catch (const std::exception& e) {
                 zynta::ValuePtr err = zynta::Value::make_dict({
                     {"error", zynta::Value::make_string(e.what())},
                 });
-                return zynta::Response::json(500, "Internal Server Error", err);
+                return zynta::Response::json(500, err);
             }
         });
     }

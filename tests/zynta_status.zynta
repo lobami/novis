@@ -1,0 +1,15 @@
+# An app used by the HTTP status-semantics regression test.
+#
+# The route handler reports a missing resource with a status code of its
+# own, so the server has to answer with the reason phrase that goes with
+# that code and not with the one it used to hard-code.
+fn missing(req: dict) -> dict:
+    return {"status": 404, "error": "not here"}
+
+fn index(req: dict) -> dict:
+    return {"ok": true}
+
+app: int = zynta_app_new()
+zynta_route(app, "GET", "/missing", missing)
+zynta_route(app, "GET", "/", index)
+zynta_run(app, "127.0.0.1", 8098)
