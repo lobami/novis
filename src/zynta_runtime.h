@@ -26,6 +26,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
+#include <stdexcept>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -272,22 +273,26 @@ inline void resolve_server_address(const std::string& host, int port,
 
     if (const char* env_host = std::getenv("ZYNTA_HOST")) {
         std::string v = trim_ascii(env_host);
-        if (!v.empty()) resolved_host = v;
+        if (v.empty()) {
+            // The variable is set but says nothing. Treating that as
+            // "unset" would silently serve on the address in the source,
+            // so it is reported like any other malformed override.
+            throw std::runtime_error("zynta_run: ZYNTA_HOST must not be empty");
+        }
+        resolved_host = v;
     }
     if (const char* env_port = std::getenv("ZYNTA_PORT")) {
         std::string v = trim_ascii(env_port);
-        if (!v.empty()) {
-            errno = 0;
-            char* end = nullptr;
-            long parsed = std::strtol(v.c_str(), &end, 10);
-            if (end == v.c_str() || *end != '\0' || errno == ERANGE ||
-                parsed < 0 || parsed > 65535) {
-                throw std::runtime_error(
-                    "zynta_run: ZYNTA_PORT must be a number between 0 and 65535, got '" +
-                    v + "'");
-            }
-            resolved_port = (int)parsed;
+        errno = 0;
+        char* end = nullptr;
+        long parsed = std::strtol(v.c_str(), &end, 10);
+        if (v.empty() || end == v.c_str() || *end != '\0' || errno == ERANGE ||
+            parsed < 0 || parsed > 65535) {
+            throw std::runtime_error(
+                "zynta_run: ZYNTA_PORT must be a number between 0 and 65535, got '" +
+                v + "'");
         }
+        resolved_port = (int)parsed;
     }
 
     if (resolved_port < 0 || resolved_port > 65535) {

@@ -480,9 +480,19 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
         if curl -s --max-time 1 http://127.0.0.1:8095/ >/dev/null 2>&1; then break; fi
         sleep 0.5
     done
-    got="$(curl -s --max-time 2 http://127.0.0.1:8095/)"
+    # `|| true`: a curl that cannot connect must not kill the script
+    # before the diagnostic below is printed.
+    got="$(curl -s --max-time 2 http://127.0.0.1:8095/ || true)"
     if [[ "$got" != *'"ok":true'* ]]; then
         echo "zynta default server address did not answer on 8095: $got" >&2
+        cat /tmp/novis_zynta_server_env.log >&2
+        kill $ENV_PID 2>/dev/null || true
+        exit 1
+    fi
+    # The source address is the one the server reports.
+    if ! grep -q "127.0.0.1:8095" /tmp/novis_zynta_server_env.log; then
+        echo "zynta did not report the source address:" >&2
+        cat /tmp/novis_zynta_server_env.log >&2
         kill $ENV_PID 2>/dev/null || true
         exit 1
     fi
@@ -490,7 +500,10 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     wait $ENV_PID 2>/dev/null || true
 
     # 2. ZYNTA_PORT / ZYNTA_HOST win over the address in the source.
-    ZYNTA_HOST=127.0.0.1 ZYNTA_PORT=8096 \
+    #    The host is set to a value that is *not* the one in the source
+    #    (0.0.0.0 instead of 127.0.0.1), so the test can tell an applied
+    #    override from an ignored one.
+    ZYNTA_HOST=0.0.0.0 ZYNTA_PORT=8096 \
         "$NOVIS" zynta-serve "$ROOT/tests/zynta_server_env.zynta" \
         >/tmp/novis_zynta_server_env2.log 2>&1 &
     ENV_PID=$!
@@ -498,9 +511,17 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
         if curl -s --max-time 1 http://127.0.0.1:8096/ >/dev/null 2>&1; then break; fi
         sleep 0.5
     done
-    got="$(curl -s --max-time 2 http://127.0.0.1:8096/)"
+    got="$(curl -s --max-time 2 http://127.0.0.1:8096/ || true)"
     if [[ "$got" != *'"ok":true'* ]]; then
         echo "zynta ZYNTA_PORT override did not answer on 8096: $got" >&2
+        cat /tmp/novis_zynta_server_env2.log >&2
+        kill $ENV_PID 2>/dev/null || true
+        exit 1
+    fi
+    # Both parts of the override have to be applied: the server reports
+    # the host and the port it was told to use.
+    if ! grep -q "0.0.0.0:8096" /tmp/novis_zynta_server_env2.log; then
+        echo "zynta did not apply the ZYNTA_HOST/ZYNTA_PORT override:" >&2
         cat /tmp/novis_zynta_server_env2.log >&2
         kill $ENV_PID 2>/dev/null || true
         exit 1
@@ -526,6 +547,31 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     if ! grep -q "ZYNTA_PORT must be a number" /tmp/novis_zynta_server_env3.out; then
         echo "zynta did not report the malformed ZYNTA_PORT:" >&2
         cat /tmp/novis_zynta_server_env3.out >&2
+        exit 1
+    fi
+
+    # 4. An override that is set but empty is malformed as well: it must
+    #    not silently fall back to the address in the source.
+    if ZYNTA_PORT= "$NOVIS" zynta-serve \
+        "$ROOT/tests/zynta_server_env.zynta" >/tmp/novis_zynta_server_env4.out 2>&1; then
+        echo "zynta should refuse to start with an empty ZYNTA_PORT" >&2
+        cat /tmp/novis_zynta_server_env4.out >&2
+        exit 1
+    fi
+    if ! grep -q "ZYNTA_PORT must be a number" /tmp/novis_zynta_server_env4.out; then
+        echo "zynta did not report the empty ZYNTA_PORT:" >&2
+        cat /tmp/novis_zynta_server_env4.out >&2
+        exit 1
+    fi
+    if ZYNTA_HOST= "$NOVIS" zynta-serve \
+        "$ROOT/tests/zynta_server_env.zynta" >/tmp/novis_zynta_server_env5.out 2>&1; then
+        echo "zynta should refuse to start with an empty ZYNTA_HOST" >&2
+        cat /tmp/novis_zynta_server_env5.out >&2
+        exit 1
+    fi
+    if ! grep -q "ZYNTA_HOST must not be empty" /tmp/novis_zynta_server_env5.out; then
+        echo "zynta did not report the empty ZYNTA_HOST:" >&2
+        cat /tmp/novis_zynta_server_env5.out >&2
         exit 1
     fi
 fi
