@@ -206,6 +206,12 @@ bool needs_more_input(const std::vector<Token>& tokens) {
 
 void run_repl() {
     Evaluator eval;
+#ifdef NOVIS_HAS_ZYNTA
+    // The zynta builtins are accepted by the type checker in every
+    // file, so the REPL has them too (one session, one database
+    // connection for the whole REPL session).
+    zynta_runtime::register_zynta_builtins(eval);
+#endif
     TypeChecker checker;
     std::printf("Novis %s — type 'exit' or Ctrl-D to quit\n", NOVIS_VERSION);
     std::printf("%s\n", NOVIS_CREATED_BY);
@@ -541,6 +547,14 @@ int main(int argc, char** argv) {
 
     if (run) {
         Evaluator eval;
+#ifdef NOVIS_HAS_ZYNTA
+        // The zynta builtins (JSON helpers and the database bindings) are
+        // accepted by the type checker in every file, so they have to be
+        // available in the plain run path as well. Without this a script
+        // calling zynta_db_query() type-checked fine but died at runtime
+        // with "Call to non-function or undefined function".
+        zynta_runtime::register_zynta_builtins(eval);
+#endif
         return run_source(input_path, source, eval) ? 0 : 1;
     }
 

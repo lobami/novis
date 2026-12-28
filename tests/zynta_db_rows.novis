@@ -1,0 +1,9 @@
+# The zynta database builtins share one connection, so the table
+# created here is visible to the query below. With an in-memory
+# database that only holds when both builtins use the same session.
+zynta_db_exec("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT)")
+zynta_db_exec("INSERT INTO users(name) VALUES('alice')")
+zynta_db_exec("INSERT INTO users(name) VALUES('bob')")
+rows: list = zynta_db_query("SELECT id, name FROM users ORDER BY id")
+print("count=", len(rows))
+print(rows)

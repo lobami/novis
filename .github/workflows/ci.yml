@@ -13,6 +13,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The zynta bindings live in the sibling repository: the novis
+      # Makefile picks them up when ../zynta is next to the checkout, and
+      # the database tests need them. Without this checkout the zynta
+      # tests were silently skipped.
+      - name: Check out the sibling zynta project
+        run: git clone --depth 1 https://github.com/lobami/zynta ../zynta
+
       - name: Install dependencies
         run: |
           sudo apt-get update
