@@ -1,0 +1,9 @@
+# A minimal zynta app used by the server-address regression test. The
+# address below is the *default*; the test starts the server with
+# ZYNTA_HOST/ZYNTA_PORT set and expects the environment to win.
+fn index(req: dict) -> dict:
+    return {"ok": true}
+
+app: int = zynta_app_new()
+zynta_route(app, "GET", "/", index)
+zynta_run(app, "127.0.0.1", 8095)

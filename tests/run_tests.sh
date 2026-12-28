@@ -465,6 +465,71 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     rm -f "$DB_FILE"
 fi
 
+# -- zynta server address: the environment overrides the source default --
+# `zynta dev` reads the [server] section of zynta.toml and passes the
+# address to the app through ZYNTA_HOST / ZYNTA_PORT. Without that the
+# config file is silently ignored and the server always binds to the
+# address hard-coded in the .zynta source.
+if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
+    # 1. The default address from the source is used when the environment
+    #    says nothing.
+    "$NOVIS" zynta-serve "$ROOT/tests/zynta_server_env.zynta" \
+        >/tmp/novis_zynta_server_env.log 2>&1 &
+    ENV_PID=$!
+    for i in 1 2 3 4 5 6; do
+        if curl -s --max-time 1 http://127.0.0.1:8095/ >/dev/null 2>&1; then break; fi
+        sleep 0.5
+    done
+    got="$(curl -s --max-time 2 http://127.0.0.1:8095/)"
+    if [[ "$got" != *'"ok":true'* ]]; then
+        echo "zynta default server address did not answer on 8095: $got" >&2
+        kill $ENV_PID 2>/dev/null || true
+        exit 1
+    fi
+    kill $ENV_PID 2>/dev/null || true
+    wait $ENV_PID 2>/dev/null || true
+
+    # 2. ZYNTA_PORT / ZYNTA_HOST win over the address in the source.
+    ZYNTA_HOST=127.0.0.1 ZYNTA_PORT=8096 \
+        "$NOVIS" zynta-serve "$ROOT/tests/zynta_server_env.zynta" \
+        >/tmp/novis_zynta_server_env2.log 2>&1 &
+    ENV_PID=$!
+    for i in 1 2 3 4 5 6; do
+        if curl -s --max-time 1 http://127.0.0.1:8096/ >/dev/null 2>&1; then break; fi
+        sleep 0.5
+    done
+    got="$(curl -s --max-time 2 http://127.0.0.1:8096/)"
+    if [[ "$got" != *'"ok":true'* ]]; then
+        echo "zynta ZYNTA_PORT override did not answer on 8096: $got" >&2
+        cat /tmp/novis_zynta_server_env2.log >&2
+        kill $ENV_PID 2>/dev/null || true
+        exit 1
+    fi
+    # The source default must NOT be listening any more: the override
+    # replaced the address, it did not add a second listener.
+    if curl -s --max-time 1 http://127.0.0.1:8095/ >/dev/null 2>&1; then
+        echo "zynta still answers on the source default port 8095" >&2
+        kill $ENV_PID 2>/dev/null || true
+        exit 1
+    fi
+    kill $ENV_PID 2>/dev/null || true
+    wait $ENV_PID 2>/dev/null || true
+
+    # 3. A malformed override is a loud error, not a silent fallback to
+    #    the address in the source.
+    if ZYNTA_PORT=not-a-number "$NOVIS" zynta-serve \
+        "$ROOT/tests/zynta_server_env.zynta" >/tmp/novis_zynta_server_env3.out 2>&1; then
+        echo "zynta should refuse to start with a malformed ZYNTA_PORT" >&2
+        cat /tmp/novis_zynta_server_env3.out >&2
+        exit 1
+    fi
+    if ! grep -q "ZYNTA_PORT must be a number" /tmp/novis_zynta_server_env3.out; then
+        echo "zynta did not report the malformed ZYNTA_PORT:" >&2
+        cat /tmp/novis_zynta_server_env3.out >&2
+        exit 1
+    fi
+fi
+
 # -- Wasm backend (smoke: must run the driver without crashing) -----------
 # The Wasm pipeline is more involved than the others (needs a wasm32
 # toolchain with libcxx). On the dev box it won't actually produce a

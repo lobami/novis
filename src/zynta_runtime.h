@@ -23,6 +23,9 @@
 // header-only and adding a .cpp would require touching the Makefile more
 // than needed. The zynta HTTP code (zynta_http.h) is also header-only.
 
+#include <cctype>
+#include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -245,6 +248,57 @@ inline std::string novis_dict_to_json(const ::Value& v) {
     return "{}";
 }
 
+// Trim the ASCII whitespace at both ends of a string.
+inline std::string trim_ascii(const std::string& s) {
+    std::size_t b = 0;
+    std::size_t e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    return s.substr(b, e - b);
+}
+
+// Resolve the address the server binds to.
+//
+// The values written in the source code (zynta_run(app, "127.0.0.1",
+// 8080)) are the defaults. ZYNTA_HOST and ZYNTA_PORT override them,
+// which is how `zynta dev` applies the [server] section of zynta.toml to
+// a project whose zynta_run() call still carries the address from the
+// template. An override that is present but malformed is a hard error:
+// silently serving on the wrong port is worse than refusing to start.
+inline void resolve_server_address(const std::string& host, int port,
+                                   std::string* out_host, int* out_port) {
+    std::string resolved_host = host;
+    int resolved_port = port;
+
+    if (const char* env_host = std::getenv("ZYNTA_HOST")) {
+        std::string v = trim_ascii(env_host);
+        if (!v.empty()) resolved_host = v;
+    }
+    if (const char* env_port = std::getenv("ZYNTA_PORT")) {
+        std::string v = trim_ascii(env_port);
+        if (!v.empty()) {
+            errno = 0;
+            char* end = nullptr;
+            long parsed = std::strtol(v.c_str(), &end, 10);
+            if (end == v.c_str() || *end != '\0' || errno == ERANGE ||
+                parsed < 0 || parsed > 65535) {
+                throw std::runtime_error(
+                    "zynta_run: ZYNTA_PORT must be a number between 0 and 65535, got '" +
+                    v + "'");
+            }
+            resolved_port = (int)parsed;
+        }
+    }
+
+    if (resolved_port < 0 || resolved_port > 65535) {
+        throw std::runtime_error(
+            "zynta_run: port must be between 0 and 65535, got " +
+            std::to_string(resolved_port));
+    }
+    *out_host = resolved_host;
+    *out_port = resolved_port;
+}
+
 // zynta_run(app, host, port) -> blocks until the server stops
 inline int zynta_run(int app, const std::string& host, int port) {
     std::shared_ptr<AppState> state;
@@ -309,7 +363,10 @@ inline int zynta_run(int app, const std::string& host, int port) {
             }
         });
     }
-    server->run(host, port);
+    std::string bind_host;
+    int bind_port = 0;
+    resolve_server_address(host, port, &bind_host, &bind_port);
+    server->run(bind_host, bind_port);
     return 0;
 }
 
