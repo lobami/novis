@@ -331,8 +331,13 @@ private:
         if (name == "print") return CheckedType(CheckedType::Kind::Int);
         if (name == "len") {
             require_arity(name, args, 1);
-            if (args[0].kind != CheckedType::Kind::Str && args[0].kind != CheckedType::Kind::Tensor) {
-                fail("len() expects str or Tensor, got " + type_to_string(args[0]));
+            // A `list` (the container zynta_db_query returns) has a
+            // length too, so len() accepts it next to str and Tensor.
+            bool is_list = args[0].kind == CheckedType::Kind::Custom &&
+                           (args[0].name == "list" || args[0].name == "List");
+            if (args[0].kind != CheckedType::Kind::Str &&
+                args[0].kind != CheckedType::Kind::Tensor && !is_list) {
+                fail("len() expects str, Tensor or list, got " + type_to_string(args[0]));
             }
             return CheckedType(CheckedType::Kind::Int);
         }

@@ -51,6 +51,7 @@ void* zynta_db_connect_impl(const char* url);
 void* zynta_db_query_impl(void* handle, const char* sql);
 int64_t zynta_db_exec_impl(void* handle, const char* sql);
 void zynta_db_close_impl(void* handle);
+int64_t zynta_db_error_impl(void* handle, char* buf, int64_t cap);
 }
 // Forward declaration is at the bottom of this file (after the
 // using Value = ... alias is established) so the helper signature
@@ -115,6 +116,18 @@ struct Dict {
 };
 using DictPtr = std::shared_ptr<Dict>;
 
+// List is the runtime representation of Novis's `list` type: an ordered
+// sequence of values of any kind. A Tensor only holds numbers, so the
+// rows returned by zynta_db_query (one dict per row) need a container of
+// their own. Like Dict, the items are type-erased shared_ptr<void> values
+// that are always real shared_ptr<Value> in practice; the runtime
+// downcasts them back when it reads an item.
+struct List {
+    std::vector<std::shared_ptr<void>> items;
+    bool operator==(const List& o) const { return items == o.items; }
+};
+using ListPtr = std::shared_ptr<List>;
+
 class Environment;
 
 struct UserFunction {
@@ -128,7 +141,7 @@ struct UserFunction {
 // of that handle. Defined below after `Value` exists.
 class InterpreterTask;
 
-using Value = std::variant<int64_t, double, std::string, bool, Decimal, Money, Tensor, DictPtr, std::shared_ptr<UserFunction>, std::shared_ptr<InterpreterTask>>;
+using Value = std::variant<int64_t, double, std::string, bool, Decimal, Money, Tensor, DictPtr, ListPtr, std::shared_ptr<UserFunction>, std::shared_ptr<InterpreterTask>>;
 
 // The full InterpreterTask definition. Kept out of the variant's body so the
 // variant can hold shared_ptr<InterpreterTask> (forward-declarable) without
@@ -361,6 +374,14 @@ private:
     std::map<std::string, std::vector<std::string>> struct_fields_;
     Value last_expr_value_{static_cast<int64_t>(0)};
 
+#ifdef NOVIS_HAS_ZYNTA
+    // The zynta database connection. It is opened lazily by the first
+    // zynta_db_query / zynta_db_exec call and closed with the Evaluator.
+    // Keeping it on the instance (instead of a function-local static)
+    // makes zynta_db_query and zynta_db_exec share one session and
+    // closes the handle exactly once.
+    std::shared_ptr<void> zynta_db_conn_;
+#endif
     void define_builtin(const std::string& name) {
         globals_->define(name, Value{std::string("__builtin_" + name + "__")});
     }
@@ -813,16 +834,14 @@ private:
         if (!std::holds_alternative<std::string>(v)) {
             throw std::runtime_error("zynta_db_query: arg must be string");
         }
-        // Lazy connect on first call.
-        static void* conn = nullptr;
-        if (!conn) {
-            const char* url = std::getenv("ZYNTA_DB_URL");
-            if (!url) url = "sqlite://./app.db";
-            conn = zynta_db_connect_impl(url);
-        }
+        void* conn = zynta_db_connection("zynta_db_query");
         void* packed = zynta_db_query_impl(conn, std::get<std::string>(v).c_str());
+        // A failed statement must not look like an empty result set: the
+        // driver leaves the reason on the connection and we turn it into
+        // a runtime error the caller can act on.
+        zynta_db_check_error(conn, "zynta_db_query");
         if (!packed) {
-            return Value{static_cast<int64_t>(0)};  // empty result
+            throw std::runtime_error("zynta_db_query: the query returned no result");
         }
         // The C-side shim returns a heap-allocated zynta::ValuePtr*
         // (a std::shared_ptr<zynta::Value>*). We free the heap
@@ -839,13 +858,57 @@ private:
         if (!std::holds_alternative<std::string>(v)) {
             throw std::runtime_error("zynta_db_exec: arg must be string");
         }
-        static void* conn = nullptr;
-        if (!conn) {
+        void* conn = zynta_db_connection("zynta_db_exec");
+        int64_t affected = zynta_db_exec_impl(conn, std::get<std::string>(v).c_str());
+        zynta_db_check_error(conn, "zynta_db_exec");
+        return affected;
+    }
+
+    // Opens the database connection on first use and keeps it for the
+    // lifetime of the Evaluator. A connection that cannot be opened is a
+    // hard error: the caller gets the driver's message instead of an
+    // empty result set that looks like "no data".
+    void* zynta_db_connection(const char* builtin) {
+        if (!zynta_db_conn_) {
             const char* url = std::getenv("ZYNTA_DB_URL");
-            if (!url) url = "sqlite://./app.db";
-            conn = zynta_db_connect_impl(url);
+            if (!url || !*url) url = "sqlite://./app.db";
+            void* raw = zynta_db_connect_impl(url);
+            if (!raw) {
+                throw std::runtime_error(std::string(builtin) +
+                                        ": could not open the database");
+            }
+            zynta_db_conn_ = std::shared_ptr<void>(raw, [](void* p) {
+                if (p) zynta_db_close_impl(p);
+            });
+            std::string err = zynta_db_last_error(raw);
+            if (!err.empty()) {
+                zynta_db_conn_.reset();
+                throw std::runtime_error(std::string(builtin) +
+                    ": cannot connect to '" + url + "': " + err);
+            }
         }
-        return (int64_t)zynta_db_exec_impl(conn, std::get<std::string>(v).c_str());
+        return zynta_db_conn_.get();
+    }
+
+    // Turns a pending driver error into a runtime error.
+    void zynta_db_check_error(void* conn, const char* builtin) {
+        std::string err = zynta_db_last_error(conn);
+        if (!err.empty()) {
+            throw std::runtime_error(std::string(builtin) + ": " + err);
+        }
+    }
+
+    // Reads the pending error message of a connection. The driver
+    // reports the full length, so a message that does not fit in the
+    // buffer is truncated (and the caller can tell).
+    static std::string zynta_db_last_error(void* conn) {
+        char buf[512];
+        int64_t n = zynta_db_error_impl(conn, buf, (int64_t)sizeof(buf));
+        if (n <= 0) return std::string();
+        std::size_t len = (std::size_t)(n < (int64_t)sizeof(buf) - 1
+                                            ? n
+                                            : (int64_t)sizeof(buf) - 1);
+        return std::string(buf, len);
     }
 #endif // NOVIS_HAS_ZYNTA
 
@@ -932,6 +995,10 @@ private:
         Value v = evaluate(args[0].get());
         if (std::holds_alternative<std::string>(v)) return static_cast<int64_t>(std::get<std::string>(v).size());
         if (std::holds_alternative<Tensor>(v))      return static_cast<int64_t>(std::get<Tensor>(v).data.size());
+        if (std::holds_alternative<ListPtr>(v)) {
+            const auto& lp = std::get<ListPtr>(v);
+            return static_cast<int64_t>(lp ? lp->items.size() : 0);
+        }
         if (std::holds_alternative<bool>(v))        return static_cast<int64_t>(1);
         throw std::runtime_error("len() not defined for this type");
     }
@@ -1619,6 +1686,20 @@ private:
             return m.currency + " " + decimal_to_string(m.amount, 2);
         }
         if (std::holds_alternative<Tensor>(v))      return tensor_to_string(std::get<Tensor>(v));
+        if (std::holds_alternative<ListPtr>(v)) {
+            const auto& lp = std::get<ListPtr>(v);
+            if (!lp) return "[]";
+            std::string s = "[";
+            bool first = true;
+            for (const auto& item : lp->items) {
+                if (!first) s += ", ";
+                first = false;
+                auto vp = std::static_pointer_cast<Value>(item);
+                s += value_to_string(*vp);
+            }
+            s += "]";
+            return s;
+        }
         if (std::holds_alternative<DictPtr>(v)) {
             const auto& dp = std::get<DictPtr>(v);
             if (!dp) return "{}";

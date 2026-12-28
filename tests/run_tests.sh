@@ -402,6 +402,67 @@ if [[ -x "$ZYNTA_DIR/examples/rest_api.zynta" && -f "$ROOT/../zynta/include/zynt
     fi
 fi
 
+# -- zynta DB builtins: real rows, one session, loud errors --------------
+# These checks need a novis binary built with the zynta bindings.
+if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
+    # The rows of a query must come back as usable values, and both
+    # builtins must run on the same connection (an in-memory database
+    # only exists once per session).
+    out="$(ZYNTA_DB_URL=sqlite://:memory: "$NOVIS" run "$ROOT/tests/zynta_db_rows.novis" 2>&1)" || {
+        echo "zynta_db_rows.novis failed:" >&2
+        echo "$out" >&2
+        exit 1
+    }
+    expected_db_rows=$'count= 2\n[{id: 1, name: alice}, {id: 2, name: bob}]'
+    if [[ "$out" != "$expected_db_rows" ]]; then
+        echo "zynta_db_rows output mismatch: $out" >&2
+        exit 1
+    fi
+
+    # A failing query has to fail loudly and carry the driver's message.
+    if ZYNTA_DB_URL=sqlite://:memory: "$NOVIS" run "$ROOT/tests/zynta_db_error.novis" >/tmp/novis_db_error.out 2>&1; then
+        echo "zynta_db_error.novis should have failed" >&2
+        cat /tmp/novis_db_error.out >&2
+        exit 1
+    fi
+    if ! grep -q "no such table" /tmp/novis_db_error.out; then
+        echo "zynta_db_error.novis did not report the database error:" >&2
+        cat /tmp/novis_db_error.out >&2
+        exit 1
+    fi
+
+    # End to end over HTTP: the route returns the rows as JSON and a
+    # broken query becomes a 500 with the database message.
+    rm -f /tmp/novis_zynta_db_api.db
+    ZYNTA_DB_URL=sqlite:///tmp/novis_zynta_db_api.db \
+        "$NOVIS" zynta-serve "$ROOT/tests/zynta_db_api.zynta" >/tmp/novis_zynta_db_api.log 2>&1 &
+    DB_API_PID=$!
+    for i in 1 2 3 4 5 6; do
+        if curl -s --max-time 1 http://127.0.0.1:8094/init >/dev/null 2>&1; then break; fi
+        sleep 0.5
+    done
+    got="$(curl -s --max-time 2 http://127.0.0.1:8094/users)"
+    if [[ "$got" != *'"rows":[{"id":1,"name":"alice"}]'* ]]; then
+        echo "zynta DB rows over HTTP mismatch: $got" >&2
+        kill $DB_API_PID 2>/dev/null || true
+        exit 1
+    fi
+    code="$(curl -s -o /tmp/novis_db_api_broken.out -w '%{http_code}' --max-time 2 http://127.0.0.1:8094/broken)"
+    if [[ "$code" != "500" ]]; then
+        echo "zynta DB broken query should answer 500, got $code" >&2
+        kill $DB_API_PID 2>/dev/null || true
+        exit 1
+    fi
+    if ! grep -q "no such table" /tmp/novis_db_api_broken.out; then
+        echo "zynta DB broken query did not report the error: $(cat /tmp/novis_db_api_broken.out)" >&2
+        kill $DB_API_PID 2>/dev/null || true
+        exit 1
+    fi
+    kill $DB_API_PID 2>/dev/null || true
+    wait $DB_API_PID 2>/dev/null || true
+    rm -f /tmp/novis_zynta_db_api.db
+fi
+
 # -- Wasm backend (smoke: must run the driver without crashing) -----------
 # The Wasm pipeline is more involved than the others (needs a wasm32
 # toolchain with libcxx). On the dev box it won't actually produce a

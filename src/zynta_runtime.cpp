@@ -43,5 +43,11 @@ Value zynta_value_from_packed(void* packed) {
     auto* sp = static_cast<std::shared_ptr<zynta::Value>*>(packed);
     zynta::ValuePtr zv = *sp;
     delete sp;
+    // The DB layer returns one dict per row. Novis has no numeric
+    // container for that, so the rows become a `list` value: a plain
+    // conversion would flatten them into a tensor of zeros.
+    if (zv && zv->kind == zynta::Value::Kind::Array) {
+        return zynta_runtime::from_zynta_list(zv);
+    }
     return zynta_runtime::from_zynta(zv);
 }

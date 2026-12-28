@@ -1,0 +1,4 @@
+# A failing statement must not look like an empty result set.
+# The runtime error carries the message the driver reported.
+rows: list = zynta_db_query("SELECT * FROM no_such_table")
+print(rows)

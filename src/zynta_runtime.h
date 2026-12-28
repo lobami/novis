@@ -128,6 +128,16 @@ inline zynta::ValuePtr to_zynta(const ::Value& v) {
             }
             return zynta::Value::make_dict(std::move(out));
         }
+        zynta::ValuePtr operator()(const ::ListPtr& lp) const {
+            if (!lp) return zynta::Value::make_array({});
+            std::vector<zynta::ValuePtr> items;
+            items.reserve(lp->items.size());
+            for (const auto& item : lp->items) {
+                auto vp = std::static_pointer_cast<::Value>(item);
+                items.push_back(to_zynta(*vp));
+            }
+            return zynta::Value::make_array(std::move(items));
+        }
         zynta::ValuePtr operator()(const std::shared_ptr<::UserFunction>&) const {
             return zynta::Value::make_string("<function>");
         }
@@ -181,6 +191,23 @@ inline ::Value from_zynta(const zynta::ValuePtr& v) {
         }
     }
     return ::Value{static_cast<int64_t>(0)};
+}
+
+// from_zynta_list converts a zynta Array into a novis `list` value. Each
+// item keeps its own kind (dict, int, string, ...), so the rows returned
+// by zynta_db_query stay usable instead of being flattened into a
+// numeric tensor.
+inline ::Value from_zynta_list(const zynta::ValuePtr& v) {
+    ::ListPtr out = std::make_shared<::List>();
+    if (v && v->kind == zynta::Value::Kind::Array) {
+        const auto& items = std::get<std::vector<zynta::ValuePtr>>(v->data);
+        out->items.reserve(items.size());
+        for (const auto& item : items) {
+            auto vp = std::make_shared<::Value>(from_zynta(item));
+            out->items.push_back(std::static_pointer_cast<void>(vp));
+        }
+    }
+    return ::Value{out};
 }
 
 // ----- Builtin implementations --------------------------------------------
