@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -381,6 +382,12 @@ private:
     // makes zynta_db_query and zynta_db_exec share one session and
     // closes the handle exactly once.
     std::shared_ptr<void> zynta_db_conn_;
+    // The zynta HTTP server runs a pool of worker threads that all call
+    // into the same Evaluator, so two requests can reach the database at
+    // the same time. The mutex serialises the database calls: the driver
+    // keeps the error of a statement on the connection, so the statement
+    // and the read of its error have to happen as one step.
+    std::mutex zynta_db_mutex_;
 #endif
     void define_builtin(const std::string& name) {
         globals_->define(name, Value{std::string("__builtin_" + name + "__")});
@@ -827,6 +834,11 @@ private:
     // same connection — the runtime is single-threaded for the request
     // path, so we don't need a pool yet.
     Value call_zynta_db_query(const std::vector<std::unique_ptr<Expr>>& args) {
+        // Defined in src/zynta_runtime.cpp (see the note there): the
+        // C-side shim hands out a heap-allocated zynta::ValuePtr* that
+        // we either convert or free.
+        extern Value zynta_value_from_packed(void* packed);
+        extern void zynta_value_free_packed(void* packed);
         if (args.size() != 1) {
             throw std::runtime_error("zynta_db_query expects 1 sql arg");
         }
@@ -834,12 +846,17 @@ private:
         if (!std::holds_alternative<std::string>(v)) {
             throw std::runtime_error("zynta_db_query: arg must be string");
         }
+        std::lock_guard<std::mutex> lock(zynta_db_mutex_);
         void* conn = zynta_db_connection("zynta_db_query");
         void* packed = zynta_db_query_impl(conn, std::get<std::string>(v).c_str());
         // A failed statement must not look like an empty result set: the
         // driver leaves the reason on the connection and we turn it into
         // a runtime error the caller can act on.
-        zynta_db_check_error(conn, "zynta_db_query");
+        if (!zynta_db_last_error(conn).empty()) {
+            // The packed result is ours to free, also on the error path.
+            zynta_value_free_packed(packed);
+            zynta_db_check_error(conn, "zynta_db_query");
+        }
         if (!packed) {
             throw std::runtime_error("zynta_db_query: the query returned no result");
         }
@@ -847,7 +864,6 @@ private:
         // (a std::shared_ptr<zynta::Value>*). We free the heap
         // pointer after copying the underlying Value out via the
         // shim defined in src/zynta_runtime.cpp.
-        extern Value zynta_value_from_packed(void* packed);
         return zynta_value_from_packed(packed);
     }
     Value call_zynta_db_exec(const std::vector<std::unique_ptr<Expr>>& args) {
@@ -858,6 +874,7 @@ private:
         if (!std::holds_alternative<std::string>(v)) {
             throw std::runtime_error("zynta_db_exec: arg must be string");
         }
+        std::lock_guard<std::mutex> lock(zynta_db_mutex_);
         void* conn = zynta_db_connection("zynta_db_exec");
         int64_t affected = zynta_db_exec_impl(conn, std::get<std::string>(v).c_str());
         zynta_db_check_error(conn, "zynta_db_exec");

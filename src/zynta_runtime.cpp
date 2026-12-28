@@ -39,6 +39,14 @@ std::string zynta_json_stringify_impl(const void* v) {
 // order makes one of them invisible. Defining it in a .cpp file
 // after both headers are processed sidesteps the include-order
 // gymnastics.
+// Frees a packed value without converting it. The caller owns the
+// pointer the shim handed out, also when the statement failed and the
+// result is thrown away.
+void zynta_value_free_packed(void* packed) {
+    if (!packed) return;
+    delete static_cast<std::shared_ptr<zynta::Value>*>(packed);
+}
+
 Value zynta_value_from_packed(void* packed) {
     auto* sp = static_cast<std::shared_ptr<zynta::Value>*>(packed);
     zynta::ValuePtr zv = *sp;
