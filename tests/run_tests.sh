@@ -576,6 +576,46 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     fi
 fi
 
+# -- zynta HTTP status semantics: the status line has to describe what
+#    happened, and a wrong method on a known path has to be a 405 -------
+if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
+    "$NOVIS" zynta-serve "$ROOT/tests/zynta_status.zynta" \
+        >/tmp/novis_zynta_status.log 2>&1 &
+    STATUS_PID=$!
+    for i in 1 2 3 4 5 6; do
+        if curl -s --max-time 1 http://127.0.0.1:8098/ >/dev/null 2>&1; then break; fi
+        sleep 0.5
+    done
+    # A handler that reports a 404 must not be announced as "404 Created":
+    # the reason phrase is the server's own description of the outcome.
+    line="$(curl -s -i --max-time 2 http://127.0.0.1:8098/missing | head -1 || true)"
+    if [[ "$line" != *"404 Not Found"* ]]; then
+        echo "zynta 404 status line mismatch: $line" >&2
+        cat /tmp/novis_zynta_status.log >&2
+        kill $STATUS_PID 2>/dev/null || true
+        exit 1
+    fi
+    # A POST to a path that only answers GET is a wrong verb, not a
+    # missing resource: the client has to be told 405 and which methods
+    # the path does support.
+    line="$(curl -s -i --max-time 2 -X POST http://127.0.0.1:8098/ | head -1 || true)"
+    if [[ "$line" != *"405 Method Not Allowed"* ]]; then
+        echo "zynta wrong-method status line mismatch: $line" >&2
+        cat /tmp/novis_zynta_status.log >&2
+        kill $STATUS_PID 2>/dev/null || true
+        exit 1
+    fi
+    allow="$(curl -s -i --max-time 2 -X POST http://127.0.0.1:8098/ | grep -i '^allow:' || true)"
+    if [[ "$allow" != *"GET"* ]]; then
+        echo "zynta 405 response did not carry an Allow header: $allow" >&2
+        cat /tmp/novis_zynta_status.log >&2
+        kill $STATUS_PID 2>/dev/null || true
+        exit 1
+    fi
+    kill $STATUS_PID 2>/dev/null || true
+    wait $STATUS_PID 2>/dev/null || true
+fi
+
 # -- Wasm backend (smoke: must run the driver without crashing) -----------
 # The Wasm pipeline is more involved than the others (needs a wasm32
 # toolchain with libcxx). On the dev box it won't actually produce a
