@@ -960,7 +960,11 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     # runs where the shell can do it -- the length check above already
     # pins the behaviour everywhere else.
     head_raw=""
-    if [[ -n "${BASH_VERSION:-}" ]] && exec 3<>/dev/tcp/127.0.0.1/8097 2>/dev/null; then
+    # The raw connection is opened with "exec", and the redirection of
+    # the error message belongs to the block: an "exec" with a
+    # redirection applies it to the shell itself, so "exec 3<>... 2>"
+    # would send every later diagnostic of this script to /dev/null.
+    if [[ -n "${BASH_VERSION:-}" ]] && { exec 3<>/dev/tcp/127.0.0.1/8097; } 2>/dev/null; then
         printf 'HEAD / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n' >&3
         line=""
         while IFS= read -r -t 3 line || [[ -n "$line" ]]; do
@@ -1002,6 +1006,81 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     fi
     kill $HEAD_PID 2>/dev/null || true
     wait $HEAD_PID 2>/dev/null || true
+fi
+
+# -- zynta request target: an encoded path has to reach the route -------
+# A client that percent-encodes a path segment means the resource the
+# decoded path names: "GET /hello%20world" asks for "/hello world".
+# The app below registers its routes with their literal spelling, so an
+# encoded request has to reach them, and the handler has to see the
+# decoded path -- otherwise a client cannot name a resource that exists.
+if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
+    "$NOVIS" zynta-serve "$ROOT/tests/zynta_path_decode.zynta" \
+        >/tmp/novis_zynta_path_decode.log 2>&1 &
+    DECODE_PID=$!
+    for i in 1 2 3 4 5 6; do
+        if curl -s --max-time 1 http://127.0.0.1:8099/hello%20world >/dev/null 2>&1; then break; fi
+        sleep 0.5
+    done
+    body="$(curl -s --max-time 2 http://127.0.0.1:8099/hello%20world || true)"
+    if [[ "$body" != *'"path":"/hello world"'* ]]; then
+        echo "zynta did not route the encoded path to its route: $body" >&2
+        cat /tmp/novis_zynta_path_decode.log >&2
+        kill $DECODE_PID 2>/dev/null || true
+        exit 1
+    fi
+    # The path the app saw is the decoded one, and the bytes the client
+    # sent are still available in raw_path.
+    if [[ "$body" != *'"raw_path":"/hello%20world"'* ]]; then
+        echo "zynta did not keep the raw path: $body" >&2
+        cat /tmp/novis_zynta_path_decode.log >&2
+        kill $DECODE_PID 2>/dev/null || true
+        exit 1
+    fi
+    # A non-ASCII name is encoded the same way: the client sends the
+    # UTF-8 bytes of the name it means.
+    body="$(curl -s --max-time 2 http://127.0.0.1:8099/users/Jos%C3%A9 || true)"
+    if [[ "$body" != *'"path":"/users/José"'* ]]; then
+        echo "zynta did not route the encoded UTF-8 path to its route: $body" >&2
+        cat /tmp/novis_zynta_path_decode.log >&2
+        kill $DECODE_PID 2>/dev/null || true
+        exit 1
+    fi
+    # The query string is not decoded: the app gets it as it arrived.
+    body="$(curl -s --max-time 2 'http://127.0.0.1:8099/hello%20world?name=a%20b' || true)"
+    if [[ "$body" != *'"query":"name=a%20b"'* ]]; then
+        echo "zynta did not keep the raw query string: $body" >&2
+        cat /tmp/novis_zynta_path_decode.log >&2
+        kill $DECODE_PID 2>/dev/null || true
+        exit 1
+    fi
+    # Decoding does not invent resources: a path nobody registered is
+    # still a 404.
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 \
+        http://127.0.0.1:8099/nowhere%20x || true)"
+    if [[ "$code" != "404" ]]; then
+        echo "zynta answered an unknown encoded path with $code" >&2
+        cat /tmp/novis_zynta_path_decode.log >&2
+        kill $DECODE_PID 2>/dev/null || true
+        exit 1
+    fi
+    # The path exists, but only for GET: a wrong method is answered with
+    # 405 and an Allow header (RFC 9110 §15.5.6).
+    head="$(curl -s -i -X POST --max-time 2 http://127.0.0.1:8099/hello%20world || true)"
+    if [[ "$head" != *"405"* ]]; then
+        echo "zynta did not answer a wrong method on an encoded path with 405" >&2
+        cat /tmp/novis_zynta_path_decode.log >&2
+        kill $DECODE_PID 2>/dev/null || true
+        exit 1
+    fi
+    if ! printf '%s' "$head" | grep -qi '^allow:.*GET'; then
+        echo "zynta 405 response did not name GET in the Allow header" >&2
+        cat /tmp/novis_zynta_path_decode.log >&2
+        kill $DECODE_PID 2>/dev/null || true
+        exit 1
+    fi
+    kill $DECODE_PID 2>/dev/null || true
+    wait $DECODE_PID 2>/dev/null || true
 fi
 
 # -- Wasm backend (smoke: must run the driver without crashing) -----------

@@ -1,0 +1,20 @@
+# An app used by the request-target decoding regression test.
+#
+# The routes are registered with their literal spelling: a path with a
+# space and a path with a non-ASCII name. A client that percent-encodes
+# them ("/hello%20world", "/users/Jos%C3%A9") has to reach these routes,
+# and the handler has to see the decoded path -- otherwise the client
+# cannot name a resource that exists.
+#
+# The handler answers with the request it was given, so the path the
+# app saw shows up in the answer.
+fn index(req: dict) -> dict:
+    return {"req": req, "ok": true}
+
+fn user(req: dict) -> dict:
+    return {"req": req, "ok": true}
+
+app: int = zynta_app_new()
+zynta_route(app, "GET", "/hello world", index)
+zynta_route(app, "GET", "/users/José", user)
+zynta_run(app, "127.0.0.1", 8099)

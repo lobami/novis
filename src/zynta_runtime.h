@@ -327,8 +327,14 @@ inline int zynta_run(int app, const std::string& host, int port) {
             ::DictPtr d = std::make_shared<::Dict>();
             d->entries["method"] = std::static_pointer_cast<void>(
                 std::make_shared<::Value>(::Value{std::string(req.method)}));
+            // The path the client asked for, percent-decoded: it is the
+            // spelling the route was registered with. The path as it
+            // arrived on the wire is kept in raw_path, so a handler can
+            // still see the exact bytes the client sent.
             d->entries["path"] = std::static_pointer_cast<void>(
                 std::make_shared<::Value>(::Value{std::string(req.path)}));
+            d->entries["raw_path"] = std::static_pointer_cast<void>(
+                std::make_shared<::Value>(::Value{std::string(req.raw_path)}));
             d->entries["query"] = std::static_pointer_cast<void>(
                 std::make_shared<::Value>(::Value{std::string(req.query)}));
             d->entries["body"] = std::static_pointer_cast<void>(
