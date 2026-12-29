@@ -4,6 +4,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NOVIS="$ROOT/novis"
 
+# Count the scratch files the compiler leaves behind in /tmp. `find` is used
+# instead of a shell glob because `ls` on a pattern that matches nothing exits
+# with 2, and this script runs with `set -e`.
+count_scratch() {
+    find /tmp -maxdepth 1 -name "$1" -type f 2>/dev/null | wc -l
+}
+
 "$NOVIS" check "$ROOT/tests/banking_ai.novis" >/dev/null
 "$NOVIS" run "$ROOT/tests/banking_ai.novis" >/tmp/novis_banking_ai.out
 expected_banking=$'MXN 1012.34\n0.802183888559\ntrue'
@@ -204,13 +211,13 @@ fi
 # This path used to leak the scratch binary: the temporary file was created
 # before the compiler was located, so a missing toolchain left a zero-byte
 # /tmp/novis_bin_* file behind on every run.
-tc_scratch_before="$(ls -1 /tmp/novis_bin_* 2>/dev/null | wc -l)"
+tc_scratch_before="$(count_scratch 'novis_bin_*')"
 set +e
 NOVIS_CXX="$NOVIS_TMP/does-not-exist" "$NOVIS" build "$ROOT/tests/llvm_smoke.novis" \
   >/tmp/novis_tc_cxx.out 2>&1
 rc=$?
 set -e
-tc_scratch_after="$(ls -1 /tmp/novis_bin_* 2>/dev/null | wc -l)"
+tc_scratch_after="$(count_scratch 'novis_bin_*')"
 if [[ "$rc" -ne 8 ]]; then
   echo "build with a broken NOVIS_CXX should exit 8, got $rc" >&2
   cat /tmp/novis_tc_cxx.out >&2
@@ -390,8 +397,8 @@ PROGEOF
 
     # A build without `-o` still runs the program (that is the documented
     # behaviour of the command), so the two forms stay distinguishable.
-    scratch_src_before="$(ls -1 /tmp/novis_src_* 2>/dev/null | wc -l)"
-    scratch_bin_before="$(ls -1 /tmp/novis_bin_* 2>/dev/null | wc -l)"
+    scratch_src_before="$(count_scratch 'novis_src_*')"
+    scratch_bin_before="$(count_scratch 'novis_bin_*')"
     set +e
     ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
         "$NOVIS" build prog.novis ) >/tmp/novis_build_no_o.out 2>&1
@@ -406,8 +413,8 @@ PROGEOF
     # The scratch files the compiler used to leave behind in /tmp must not
     # leak: the build command used to leave a /tmp/novis_bin_* binary and a
     # /tmp/novis_src_*.cpp source file on every run.
-    scratch_src_after="$(ls -1 /tmp/novis_src_* 2>/dev/null | wc -l)"
-    scratch_bin_after="$(ls -1 /tmp/novis_bin_* 2>/dev/null | wc -l)"
+    scratch_src_after="$(count_scratch 'novis_src_*')"
+    scratch_bin_after="$(count_scratch 'novis_bin_*')"
     if [[ "$scratch_src_before" != "$scratch_src_after" ]] || \
        [[ "$scratch_bin_before" != "$scratch_bin_after" ]]; then
         echo "the build leaked scratch files into /tmp (src $scratch_src_before -> $scratch_src_after, bin $scratch_bin_before -> $scratch_bin_after)" >&2
