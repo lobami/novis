@@ -672,8 +672,14 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     # The bytes of the HEAD answer are read raw: a client that asks for
     # the headers only must not get the content of the GET, and curl
     # cannot show that (it never reads a body for a HEAD request).
+    #
+    # /dev/tcp is a bash extension. A shell without it would abort the
+    # whole script on the failed redirection (a redirection error on a
+    # special builtin ends a non-interactive shell), so the check only
+    # runs where the shell can do it -- the length check above already
+    # pins the behaviour everywhere else.
     head_raw=""
-    if exec 3<>/dev/tcp/127.0.0.1/8097 2>/dev/null; then
+    if [[ -n "${BASH_VERSION:-}" ]] && exec 3<>/dev/tcp/127.0.0.1/8097 2>/dev/null; then
         printf 'HEAD / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n' >&3
         line=""
         while IFS= read -r -t 3 line || [[ -n "$line" ]]; do
@@ -682,22 +688,24 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
         done <&3
         exec 3<&-
     fi
-    if [[ -z "$head_raw" ]]; then
-        echo "zynta HEAD / did not answer at all" >&2
-        cat /tmp/novis_zynta_head_method.log >&2
-        kill $HEAD_PID 2>/dev/null || true
-        exit 1
-    fi
-    if [[ "$head_raw" != *"200 OK"* ]]; then
-        echo "zynta HEAD / status line mismatch: $head_raw" >&2
-        cat /tmp/novis_zynta_head_method.log >&2
-        kill $HEAD_PID 2>/dev/null || true
-        exit 1
-    fi
-    if [[ "$head_raw" == *'"ok":true'* ]]; then
-        echo "zynta HEAD / carried the content of the GET" >&2
-        kill $HEAD_PID 2>/dev/null || true
-        exit 1
+    if [[ -n "${BASH_VERSION:-}" ]]; then
+        if [[ -z "$head_raw" ]]; then
+            echo "zynta HEAD / did not answer at all" >&2
+            cat /tmp/novis_zynta_head_method.log >&2
+            kill $HEAD_PID 2>/dev/null || true
+            exit 1
+        fi
+        if [[ "$head_raw" != *"200 OK"* ]]; then
+            echo "zynta HEAD / status line mismatch: $head_raw" >&2
+            cat /tmp/novis_zynta_head_method.log >&2
+            kill $HEAD_PID 2>/dev/null || true
+            exit 1
+        fi
+        if [[ "$head_raw" == *'"ok":true'* ]]; then
+            echo "zynta HEAD / carried the content of the GET" >&2
+            kill $HEAD_PID 2>/dev/null || true
+            exit 1
+        fi
     fi
     # The Allow header of a wrong method has to name HEAD as well: the
     # path answers a HEAD request with the headers of its GET
