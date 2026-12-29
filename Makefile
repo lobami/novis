@@ -61,6 +61,13 @@ endif
 endif
 OBJ = $(SRC:.cpp=.o) $(ZYNTA_SRC:.cpp=.o)
 HDR = $(wildcard src/*.h)
+# The zynta headers are header-only and are compiled into the novis
+# binary, so a change to one of them has to trigger a rebuild here too.
+# Without this, an edit to ../zynta/include/zynta_http.h was silently
+# ignored and the binary kept the old behaviour: the cross-repo tests
+# then ran against a stale server and could pass (or fail) for the
+# wrong reason.
+ZYNTA_HDR = $(wildcard ../zynta/include/*.h)
 TARGET = novis
 
 all: $(TARGET)
@@ -68,7 +75,7 @@ all: $(TARGET)
 $(TARGET): $(OBJ)
 	$(CXX) $(CXXFLAGS) -o $@ $^ $(ZYNTA_LIBS)
 
-$(OBJ): $(HDR)
+$(OBJ): $(HDR) $(ZYNTA_HDR)
 
 clean:
 	rm -f $(OBJ) $(TARGET)
