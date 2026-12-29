@@ -312,6 +312,7 @@ void print_help() {
     std::printf("  novis                         # REPL\n");
     std::printf("  novis run <file.novis>          # type-check and execute (interpreter)\n");
     std::printf("  novis build <file.novis>        # compile to a native binary and run it\n");
+    std::printf("  novis build <file.novis> -o out # compile to a native binary at out (not run)\n");
     std::printf("  novis check <file.novis>        # type-check only\n");
     std::printf("  novis emit-ir <file.novis> [-o out.pir]\n");
     std::printf("  novis emit-llvm <file.novis>     # dump textual LLVM IR (.ll) alongside source\n");
@@ -521,9 +522,22 @@ int main(int argc, char** argv) {
 
     if (build_native) {
         try {
-            std::string bin = NativeDriver::build(source, input_path);
+            // With an output path the command produces an artifact at that
+            // path and does NOT run the program: a build that runs the
+            // program cannot be used by a caller that wants the binary
+            // (`zynta build` asks for `build/app`, and a server program
+            // would never return from its own run).
+            std::string bin = NativeDriver::build(source, input_path, output_path);
+            if (!output_path.empty()) {
+                std::printf("built %s\n", output_path.c_str());
+                return 0;
+            }
             std::string cmd = bin;
             int rc = std::system(cmd.c_str());
+            // The scratch binary is a temporary file: it has served its
+            // purpose once the program has run, so it does not stay in
+            // /tmp for the rest of the machine's life.
+            std::remove(bin.c_str());
             // Propagate the program's own exit code instead of collapsing
             // every failure into 1.
             return novis_toolchain::exit_code_from_wait_status(rc);

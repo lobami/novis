@@ -320,6 +320,101 @@ else
   echo "novis tests: skipping the native build check (no C++ compiler found)" >&2
 fi
 
+# -- `novis build -o <path>` produces the artifact where it was asked for -
+# The build command used to ignore `-o`: it compiled into a scratch file in
+# /tmp, ran the program and left the scratch binary behind, so no artifact
+# ever appeared at the requested path. `zynta build` asks for `build/app`,
+# so it could never produce a binary.
+if [[ -n "$NOVIS_NATIVE_CXX" ]]; then
+    BUILD_TMP="$NOVIS_TMP/build_out"
+    mkdir -p "$BUILD_TMP"
+    cat >"$BUILD_TMP/prog.novis" <<'PROGEOF'
+print("artifact ran")
+PROGEOF
+
+    # The artifact has to appear at the requested path...
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build prog.novis -o out/app ) >/tmp/novis_build_o.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -ne 0 ]]; then
+        echo "build with -o should succeed, got $rc" >&2
+        cat /tmp/novis_build_o.out >&2
+        exit 1
+    fi
+    if [[ ! -x "$BUILD_TMP/out/app" ]]; then
+        echo "build with -o did not produce an executable at the requested path" >&2
+        cat /tmp/novis_build_o.out >&2
+        exit 1
+    fi
+
+    # ...and the build must not have run the program. A build that runs the
+    # program cannot be used to produce a binary: a server program would
+    # never return.
+    if grep -q "artifact ran" /tmp/novis_build_o.out; then
+        echo "build with -o ran the program instead of only producing the artifact" >&2
+        cat /tmp/novis_build_o.out >&2
+        exit 1
+    fi
+
+    # The artifact is a working program: running it produces what the
+    # program prints.
+    artifact_out="$("$BUILD_TMP/out/app")"
+    if [[ "$artifact_out" != "artifact ran" ]]; then
+        echo "the built artifact did not run correctly: '$artifact_out'" >&2
+        exit 1
+    fi
+
+    # The parent directory of the requested path is created if it is not
+    # there yet (`zynta build` asks for `build/app`).
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build prog.novis -o deep/nested/app ) >/tmp/novis_build_o_deep.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -ne 0 ]] || [[ ! -x "$BUILD_TMP/deep/nested/app" ]]; then
+        echo "build with -o did not create the parent directory of the output path" >&2
+        cat /tmp/novis_build_o_deep.out >&2
+        exit 1
+    fi
+
+    # A build without `-o` still runs the program (that is the documented
+    # behaviour of the command), so the two forms stay distinguishable.
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build prog.novis ) >/tmp/novis_build_no_o.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -ne 0 ]] || [[ "$(cat /tmp/novis_build_no_o.out)" != "artifact ran" ]]; then
+        echo "build without -o should run the program" >&2
+        cat /tmp/novis_build_no_o.out >&2
+        exit 1
+    fi
+
+    # A failed build must not leave a half-written artifact behind: a
+    # truncated file at the requested path would look like a success.
+    cat >"$BUILD_TMP/broken.novis" <<'BROKENEOF'
+fn broken(x: int) -> int:
+    return x +
+BROKENEOF
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build broken.novis -o broken_out/app ) >/tmp/novis_build_o_broken.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -eq 0 ]]; then
+        echo "a build of a broken program should fail" >&2
+        exit 1
+    fi
+    if [[ -e "$BUILD_TMP/broken_out/app" ]]; then
+        echo "a failed build left an artifact behind at the requested path" >&2
+        exit 1
+    fi
+else
+    echo "novis tests: skipping the build -o check (no C++ compiler found)" >&2
+fi
+
 # -- Structs + Dict literals (Phase-1 of zynta web framework) -------------
 "$NOVIS" check "$ROOT/tests/struct_dict.novis" >/dev/null
 "$NOVIS" run   "$ROOT/tests/struct_dict.novis" >/tmp/novis_struct_dict.out

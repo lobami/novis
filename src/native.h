@@ -513,7 +513,8 @@ private:
 class NativeDriver {
 public:
     static std::string build(const std::string& source,
-                             const std::string& source_path) {
+                             const std::string& source_path,
+                             const std::string& output_path = "") {
         Lexer lex(source);
         auto tokens = lex.tokenize();
         Parser parser(std::move(tokens));
@@ -533,11 +534,49 @@ public:
         out << cpp;
         out.close();
 
-        char bin_tmpl[] = "/tmp/novis_bin_XXXXXX";
-        fd = mkstemp(bin_tmpl);
-        if (fd < 0) throw std::runtime_error("mkstemp failed");
-        close(fd);
-        std::string bin_path = bin_tmpl;
+        // The generated C++ is a temporary file in every case: it is
+        // removed as soon as the compiler has read it, on the success
+        // path and on the failure path alike.
+        struct SourceGuard {
+            std::string path;
+            ~SourceGuard() { std::remove(path.c_str()); }
+        } source_guard{src_path};
+
+        // Where the binary goes. Without an output path the driver keeps
+        // the old behaviour (a temporary binary the caller runs), but the
+        // caller is told to clean it up. With an output path the binary
+        // is written exactly where it was asked for, so the caller gets
+        // the artifact and not a scratch file.
+        std::string bin_path;
+        if (output_path.empty()) {
+            char bin_tmpl[] = "/tmp/novis_bin_XXXXXX";
+            fd = mkstemp(bin_tmpl);
+            if (fd < 0) throw std::runtime_error("mkstemp failed");
+            close(fd);
+            bin_path = bin_tmpl;
+        } else {
+            // The parent directory of the requested path may not exist
+            // yet: `zynta build` asks for `build/app`, and the contract of
+            // the command is that the artifact appears there.
+            std::string parent = output_path;
+            std::size_t slash = parent.find_last_of('/');
+            if (slash != std::string::npos && slash > 0) {
+                parent = parent.substr(0, slash);
+                std::string acc;
+                std::size_t pos = 0;
+                while (pos < parent.size()) {
+                    std::size_t next = parent.find('/', pos);
+                    std::string part = parent.substr(
+                        pos, next == std::string::npos ? std::string::npos : next - pos);
+                    acc += part;
+                    ::mkdir(acc.c_str(), 0777);
+                    if (next == std::string::npos) break;
+                    acc += "/";
+                    pos = next + 1;
+                }
+            }
+            bin_path = output_path;
+        }
 
         // Honor NOVIS_LINK env var: comma-separated list of opt-in bindings.
         // Supported tokens: arrow, blas. We append -I/-L/-l flags to clang.
@@ -569,8 +608,8 @@ public:
 
         std::string cmd = novis_toolchain::quote_arg(cxx)
                         + " -std=c++17 -O2 -I" + novis_toolchain::quote_arg(include_dir)
-                        + " -o " + bin_path
-                        + " " + src_path + link_flags + " 2>&1";
+                        + " -o " + novis_toolchain::quote_arg(bin_path)
+                        + " " + novis_toolchain::quote_arg(src_path) + link_flags + " 2>&1";
         FILE* pipe = popen(cmd.c_str(), "r");
         if (!pipe) throw std::runtime_error("popen failed");
         std::string compiler_output;
@@ -579,6 +618,13 @@ public:
         int wait_status = pclose(pipe);
         int rc = novis_toolchain::exit_code_from_wait_status(wait_status);
         if (rc != 0) {
+            // A failed compile must not leave a half-written artifact
+            // behind: the caller asked for a binary at a known path, and
+            // a truncated file there would look like a successful build.
+            // Either way the scratch file has to go: a temporary binary
+            // that failed to compile is a zero-byte file in /tmp, and a
+            // requested output path must not keep a truncated artifact.
+            std::remove(bin_path.c_str());
             // Carry the compiler's own exit code so the driver can propagate
             // it instead of collapsing every compile failure into 1.
             throw novis_toolchain::CompileFailed(
