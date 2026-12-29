@@ -612,6 +612,27 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
         kill $STATUS_PID 2>/dev/null || true
         exit 1
     fi
+    # A HEAD request on a path that answers GET has to be answered
+    # with the headers of the GET response and without its content
+    # (RFC 9110 §9.3.2). Before this change the novis runtime answered
+    # 405, because only the GET method was registered for the path.
+    head_line="$(curl -s -I --max-time 2 http://127.0.0.1:8098/ | head -1 || true)"
+    if [[ "$head_line" != *"200 OK"* ]]; then
+        echo "zynta HEAD status line mismatch: $head_line" >&2
+        cat /tmp/novis_zynta_status.log >&2
+        kill $STATUS_PID 2>/dev/null || true
+        exit 1
+    fi
+    # The content length of the GET response has to be reported, so a
+    # client can tell how big the resource is without fetching it.
+    head_len="$(curl -s -I --max-time 2 http://127.0.0.1:8098/ \
+        | grep -i '^content-length:' | tr -d '\r' | awk '{print $2}' || true)"
+    if [[ -z "$head_len" || "$head_len" == "0" ]]; then
+        echo "zynta HEAD response did not report a content length: $head_len" >&2
+        cat /tmp/novis_zynta_status.log >&2
+        kill $STATUS_PID 2>/dev/null || true
+        exit 1
+    fi
     kill $STATUS_PID 2>/dev/null || true
     wait $STATUS_PID 2>/dev/null || true
 fi
