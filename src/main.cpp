@@ -453,31 +453,36 @@ int main(int argc, char** argv) {
     std::string input_path;
     std::string output_path;
 
+    // The file to work on is the first operand, whatever position the flags
+    // take: `novis build prog.novis -o out/app` and
+    // `novis build -o out/app prog.novis` mean the same thing. The file is
+    // therefore collected while the arguments are walked, not taken blindly
+    // from argv[2].
+    const char* file_command = nullptr;
     if (command == "check") {
         check_only = true;
-        if (argc < 3) { std::fprintf(stderr, "error: check expects a file\n"); return 1; }
-        input_path = argv[2];
+        file_command = "check";
     } else if (command == "run") {
         run = true;
-        if (argc < 3) { std::fprintf(stderr, "error: run expects a file\n"); return 1; }
-        input_path = argv[2];
+        file_command = "run";
     } else if (command == "build") {
         run = true;
         build_native = true;
-        if (argc < 3) { std::fprintf(stderr, "error: build expects a file\n"); return 1; }
-        input_path = argv[2];
+        file_command = "build";
     } else if (command == "emit-ir" || command == "--emit-ir" || command == "--compile") {
         emit_ir = true;
-        if (argc < 3) { std::fprintf(stderr, "error: emit-ir expects a file\n"); return 1; }
-        input_path = argv[2];
+        file_command = "emit-ir";
     } else {
         run = true;
         input_path = command;
     }
+    if (file_command && argc < 3) {
+        std::fprintf(stderr, "error: %s expects a file\n", file_command);
+        return 1;
+    }
 
     for (int i = 2; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == input_path) continue;
         if (arg == "-o") {
             if (i + 1 >= argc) { std::fprintf(stderr, "error: -o expects output path\n"); return 1; }
             output_path = argv[++i];
@@ -486,10 +491,16 @@ int main(int argc, char** argv) {
             return 0;
         } else if (input_path.empty()) {
             input_path = arg;
-        } else if (arg != input_path) {
+        } else if (arg == input_path) {
+            continue;
+        } else {
             std::fprintf(stderr, "error: unexpected argument '%s'\n", arg.c_str());
             return 1;
         }
+    }
+    if (file_command && input_path.empty()) {
+        std::fprintf(stderr, "error: %s expects a file\n", file_command);
+        return 1;
     }
 
     std::string source;

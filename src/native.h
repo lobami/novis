@@ -548,12 +548,25 @@ public:
         // is written exactly where it was asked for, so the caller gets
         // the artifact and not a scratch file.
         std::string bin_path;
+        // The scratch binary is a temporary file as well. It is removed on
+        // every path, including the ones where the toolchain turns out to
+        // be missing or the compiler cannot be started: without this the
+        // file would stay behind in /tmp as a zero-byte leftover. When the
+        // caller asks for the artifact at a given path, that path is the
+        // caller's file and is not owned here.
+        struct BinaryGuard {
+            std::string path;
+            bool owned = false;
+            ~BinaryGuard() { if (owned) std::remove(path.c_str()); }
+        } binary_guard;
         if (output_path.empty()) {
             char bin_tmpl[] = "/tmp/novis_bin_XXXXXX";
             fd = mkstemp(bin_tmpl);
             if (fd < 0) throw std::runtime_error("mkstemp failed");
             close(fd);
             bin_path = bin_tmpl;
+            binary_guard.path = bin_path;
+            binary_guard.owned = true;
         } else {
             // The parent directory of the requested path may not exist
             // yet: `zynta build` asks for `build/app`, and the contract of
@@ -630,6 +643,9 @@ public:
             throw novis_toolchain::CompileFailed(
                 "native compile failed:\n" + compiler_output, rc);
         }
+        // The scratch binary has to outlive this call: the caller runs it
+        // and removes it afterwards. From here on it is the caller's file.
+        binary_guard.owned = false;
         return bin_path;
     }
 };
