@@ -537,6 +537,47 @@ QUIETEOF
         exit 1
     fi
 
+    # A compiler that writes a file the user cannot run has not
+    # produced the artifact that was asked for. The build fails and the
+    # binary of an earlier build stays where it is.
+    cat >"$BUILD_TMP/noexec-cxx" <<'NOEXECEOF'
+#!/usr/bin/env bash
+# Write the output file the command asked for, but not as a program.
+out=""
+prev=""
+for a in "$@"; do
+    if [[ "$prev" == "-o" ]]; then out="$a"; fi
+    prev="$a"
+done
+printf 'not a program\n' >"$out"
+exit 0
+NOEXECEOF
+    chmod +x "$BUILD_TMP/noexec-cxx"
+    # The build targets the path that already holds the binary of the
+    # earlier build: a compiler that writes something that cannot be run
+    # must not take that binary with it.
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$BUILD_TMP/noexec-cxx" \
+        "$NOVIS" build prog.novis -o keep/app ) >/tmp/novis_build_o_noexec.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -eq 0 ]]; then
+        echo "a compiler that produced no program should not be a successful build" >&2
+        cat /tmp/novis_build_o_noexec.out >&2
+        exit 1
+    fi
+    if [[ ! -x "$BUILD_TMP/keep/app" ]]; then
+        echo "a build that produced no program destroyed the artifact of the previous build" >&2
+        cat /tmp/novis_build_o_noexec.out >&2
+        exit 1
+    fi
+    kept_out="$("$BUILD_TMP/keep/app")"
+    if [[ "$kept_out" != "artifact ran" ]]; then
+        echo "the artifact kept over a failed rebuild does not run correctly: '$kept_out'" >&2
+        cat /tmp/novis_build_o_noexec.out >&2
+        exit 1
+    fi
+
     # A path whose parent cannot be created has to say so. The compiler
     # would only report that the path does not exist, which does not tell
     # the user that a file is in the way.

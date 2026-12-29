@@ -735,6 +735,17 @@ public:
             throw std::runtime_error(
                 "the compiler reported success but produced no artifact at " + final_path);
         }
+        if (final_path != bin_path && ::access(bin_path.c_str(), X_OK) != 0) {
+            // The compiler wrote something, but it is not a program: a
+            // file the user cannot run is not the artifact that was
+            // asked for. The check happens before the artifact is moved
+            // into place, so the binary of an earlier build stays where
+            // it is and no unusable file appears under the requested
+            // name.
+            std::remove(bin_path.c_str());
+            throw std::runtime_error(
+                "the compiler reported success but produced no executable at " + final_path);
+        }
         if (final_path != bin_path) {
             // Move the finished artifact onto the requested path. The
             // rename is atomic, so the path holds either the artifact of
