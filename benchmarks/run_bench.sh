@@ -80,14 +80,17 @@ bench_native_exec() {
     local novis_src="$2"
     local py_src="$3"
 
-    # Build a fresh native binary for this benchmark.
-    "$NOVIS" build "$novis_src" >/dev/null 2>&1 || true
-    local latest_bin
-    latest_bin="$(ls -1t /tmp/novis_bin_* 2>/dev/null | head -n 1 || true)"
-    if [ -z "$latest_bin" ] || [ ! -x "$latest_bin" ]; then
+    # Build a fresh native binary for this benchmark. The artifact is asked
+    # for explicitly with `-o`: the build command no longer leaves a scratch
+    # binary behind in /tmp, so there is no scratch file to pick up here.
+    local bench_bin="$ROOT/benchmarks/.bench_native_bin"
+    rm -f "$bench_bin"
+    "$NOVIS" build "$novis_src" -o "$bench_bin" >/dev/null 2>&1 || true
+    if [ ! -x "$bench_bin" ]; then
         printf '%-32s no native binary produced\n' "$name"
         return
     fi
+    local latest_bin="$bench_bin"
     "$latest_bin" >/dev/null
     "$PYTHON" "$py_src" >/dev/null
 
@@ -171,7 +174,8 @@ EOF
 
 trap 'rm -f "$FIB_NOVIS_SRC" "$FIB_PY_SRC" \
         "$ROOT/benchmarks/.sum_squares_${N_SUM}.novis" \
-        "$ROOT/benchmarks/.sum_squares_${N_SUM}.py"' EXIT
+        "$ROOT/benchmarks/.sum_squares_${N_SUM}.py" \
+        "$ROOT/benchmarks/.bench_native_bin"' EXIT
 
 bench "fib(${N_FIB})"            "$FIB_NOVIS_SRC"               "$FIB_PY_SRC"
 bench "sum_squares(${N_SUM})"     "$ROOT/benchmarks/.sum_squares_${N_SUM}.novis" \

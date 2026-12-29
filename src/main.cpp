@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+#include <unistd.h>
+
 #include "ast.h"
 #include "compiler.h"
 #include "diagnostics.h"
@@ -312,6 +314,7 @@ void print_help() {
     std::printf("  novis                         # REPL\n");
     std::printf("  novis run <file.novis>          # type-check and execute (interpreter)\n");
     std::printf("  novis build <file.novis>        # compile to a native binary and run it\n");
+    std::printf("  novis build <file.novis> -o out # compile to a native binary at out (not run)\n");
     std::printf("  novis check <file.novis>        # type-check only\n");
     std::printf("  novis emit-ir <file.novis> [-o out.pir]\n");
     std::printf("  novis emit-llvm <file.novis>     # dump textual LLVM IR (.ll) alongside source\n");
@@ -452,31 +455,36 @@ int main(int argc, char** argv) {
     std::string input_path;
     std::string output_path;
 
+    // The file to work on is the first operand, whatever position the flags
+    // take: `novis build prog.novis -o out/app` and
+    // `novis build -o out/app prog.novis` mean the same thing. The file is
+    // therefore collected while the arguments are walked, not taken blindly
+    // from argv[2].
+    const char* file_command = nullptr;
     if (command == "check") {
         check_only = true;
-        if (argc < 3) { std::fprintf(stderr, "error: check expects a file\n"); return 1; }
-        input_path = argv[2];
+        file_command = "check";
     } else if (command == "run") {
         run = true;
-        if (argc < 3) { std::fprintf(stderr, "error: run expects a file\n"); return 1; }
-        input_path = argv[2];
+        file_command = "run";
     } else if (command == "build") {
         run = true;
         build_native = true;
-        if (argc < 3) { std::fprintf(stderr, "error: build expects a file\n"); return 1; }
-        input_path = argv[2];
+        file_command = "build";
     } else if (command == "emit-ir" || command == "--emit-ir" || command == "--compile") {
         emit_ir = true;
-        if (argc < 3) { std::fprintf(stderr, "error: emit-ir expects a file\n"); return 1; }
-        input_path = argv[2];
+        file_command = "emit-ir";
     } else {
         run = true;
         input_path = command;
     }
+    if (file_command && argc < 3) {
+        std::fprintf(stderr, "error: %s expects a file\n", file_command);
+        return 1;
+    }
 
     for (int i = 2; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == input_path) continue;
         if (arg == "-o") {
             if (i + 1 >= argc) { std::fprintf(stderr, "error: -o expects output path\n"); return 1; }
             output_path = argv[++i];
@@ -485,10 +493,16 @@ int main(int argc, char** argv) {
             return 0;
         } else if (input_path.empty()) {
             input_path = arg;
-        } else if (arg != input_path) {
+        } else if (arg == input_path) {
+            continue;
+        } else {
             std::fprintf(stderr, "error: unexpected argument '%s'\n", arg.c_str());
             return 1;
         }
+    }
+    if (file_command && input_path.empty()) {
+        std::fprintf(stderr, "error: %s expects a file\n", file_command);
+        return 1;
     }
 
     std::string source;
@@ -521,9 +535,32 @@ int main(int argc, char** argv) {
 
     if (build_native) {
         try {
-            std::string bin = NativeDriver::build(source, input_path);
+            // With an output path the command produces an artifact at that
+            // path and does NOT run the program: a build that runs the
+            // program cannot be used by a caller that wants the binary
+            // (`zynta build` asks for `build/app`, and a server program
+            // would never return from its own run).
+            std::string bin = NativeDriver::build(source, input_path, output_path);
+            if (!output_path.empty()) {
+                // The build is only a success if the artifact is really
+                // there and can be run. A compiler that exits 0 without
+                // writing its output must not be reported as a successful
+                // build: the caller would be left with a path that holds
+                // no program.
+                if (::access(output_path.c_str(), X_OK) != 0) {
+                    std::fprintf(stderr, "error: the build reported success but produced no executable at %s\n",
+                                 output_path.c_str());
+                    return 1;
+                }
+                std::printf("built %s\n", output_path.c_str());
+                return 0;
+            }
             std::string cmd = bin;
             int rc = std::system(cmd.c_str());
+            // The scratch binary is a temporary file: it has served its
+            // purpose once the program has run, so it does not stay in
+            // /tmp for the rest of the machine's life.
+            std::remove(bin.c_str());
             // Propagate the program's own exit code instead of collapsing
             // every failure into 1.
             return novis_toolchain::exit_code_from_wait_status(rc);

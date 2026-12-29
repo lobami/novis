@@ -4,6 +4,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NOVIS="$ROOT/novis"
 
+# Count the scratch files the compiler leaves behind in /tmp. `find` is used
+# instead of a shell glob because `ls` on a pattern that matches nothing exits
+# with 2, and this script runs with `set -e`.
+count_scratch() {
+    find /tmp -maxdepth 1 -name "$1" -type f 2>/dev/null | wc -l
+}
+
 "$NOVIS" check "$ROOT/tests/banking_ai.novis" >/dev/null
 "$NOVIS" run "$ROOT/tests/banking_ai.novis" >/tmp/novis_banking_ai.out
 expected_banking=$'MXN 1012.34\n0.802183888559\ntrue'
@@ -201,11 +208,16 @@ fi
 
 # An explicit override is authoritative: Novis must not silently fall back
 # to a different compiler when the requested one is unusable.
+# This path used to leak the scratch binary: the temporary file was created
+# before the compiler was located, so a missing toolchain left a zero-byte
+# /tmp/novis_bin_* file behind on every run.
+tc_scratch_before="$(count_scratch 'novis_bin_*')"
 set +e
 NOVIS_CXX="$NOVIS_TMP/does-not-exist" "$NOVIS" build "$ROOT/tests/llvm_smoke.novis" \
   >/tmp/novis_tc_cxx.out 2>&1
 rc=$?
 set -e
+tc_scratch_after="$(count_scratch 'novis_bin_*')"
 if [[ "$rc" -ne 8 ]]; then
   echo "build with a broken NOVIS_CXX should exit 8, got $rc" >&2
   cat /tmp/novis_tc_cxx.out >&2
@@ -214,6 +226,10 @@ fi
 if ! grep -q "NOVIS_CXX" /tmp/novis_tc_cxx.out; then
   echo "the diagnostic should name the NOVIS_CXX override" >&2
   cat /tmp/novis_tc_cxx.out >&2
+  exit 1
+fi
+if [[ "$tc_scratch_before" != "$tc_scratch_after" ]]; then
+  echo "a build that cannot find a compiler left a scratch file behind in /tmp" >&2
   exit 1
 fi
 
@@ -318,6 +334,271 @@ if [[ -n "$NOVIS_NATIVE_CXX" ]]; then
   fi
 else
   echo "novis tests: skipping the native build check (no C++ compiler found)" >&2
+fi
+
+# -- `novis build -o <path>` produces the artifact where it was asked for -
+# The build command used to ignore `-o`: it compiled into a scratch file in
+# /tmp, ran the program and left the scratch binary behind, so no artifact
+# ever appeared at the requested path. `zynta build` asks for `build/app`,
+# so it could never produce a binary.
+if [[ -n "$NOVIS_NATIVE_CXX" ]]; then
+    BUILD_TMP="$NOVIS_TMP/build_out"
+    mkdir -p "$BUILD_TMP"
+    cat >"$BUILD_TMP/prog.novis" <<'PROGEOF'
+print("artifact ran")
+PROGEOF
+
+    # The artifact has to appear at the requested path...
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build prog.novis -o out/app ) >/tmp/novis_build_o.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -ne 0 ]]; then
+        echo "build with -o should succeed, got $rc" >&2
+        cat /tmp/novis_build_o.out >&2
+        exit 1
+    fi
+    if [[ ! -x "$BUILD_TMP/out/app" ]]; then
+        echo "build with -o did not produce an executable at the requested path" >&2
+        cat /tmp/novis_build_o.out >&2
+        exit 1
+    fi
+
+    # ...and the build must not have run the program. A build that runs the
+    # program cannot be used to produce a binary: a server program would
+    # never return.
+    if grep -q "artifact ran" /tmp/novis_build_o.out; then
+        echo "build with -o ran the program instead of only producing the artifact" >&2
+        cat /tmp/novis_build_o.out >&2
+        exit 1
+    fi
+
+    # The artifact is a working program: running it produces what the
+    # program prints.
+    artifact_out="$("$BUILD_TMP/out/app")"
+    if [[ "$artifact_out" != "artifact ran" ]]; then
+        echo "the built artifact did not run correctly: '$artifact_out'" >&2
+        exit 1
+    fi
+
+    # The parent directory of the requested path is created if it is not
+    # there yet (`zynta build` asks for `build/app`).
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build prog.novis -o deep/nested/app ) >/tmp/novis_build_o_deep.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -ne 0 ]] || [[ ! -x "$BUILD_TMP/deep/nested/app" ]]; then
+        echo "build with -o did not create the parent directory of the output path" >&2
+        cat /tmp/novis_build_o_deep.out >&2
+        exit 1
+    fi
+
+    # A build without `-o` still runs the program (that is the documented
+    # behaviour of the command), so the two forms stay distinguishable.
+    scratch_src_before="$(count_scratch 'novis_src_*')"
+    scratch_bin_before="$(count_scratch 'novis_bin_*')"
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build prog.novis ) >/tmp/novis_build_no_o.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -ne 0 ]] || [[ "$(cat /tmp/novis_build_no_o.out)" != "artifact ran" ]]; then
+        echo "build without -o should run the program" >&2
+        cat /tmp/novis_build_no_o.out >&2
+        exit 1
+    fi
+
+    # The scratch files the compiler used to leave behind in /tmp must not
+    # leak: the build command used to leave a /tmp/novis_bin_* binary and a
+    # /tmp/novis_src_*.cpp source file on every run.
+    scratch_src_after="$(count_scratch 'novis_src_*')"
+    scratch_bin_after="$(count_scratch 'novis_bin_*')"
+    if [[ "$scratch_src_before" != "$scratch_src_after" ]] || \
+       [[ "$scratch_bin_before" != "$scratch_bin_after" ]]; then
+        echo "the build leaked scratch files into /tmp (src $scratch_src_before -> $scratch_src_after, bin $scratch_bin_before -> $scratch_bin_after)" >&2
+        exit 1
+    fi
+
+    # The flag may come before the file: `novis build -o out/app prog.novis`
+    # means the same as `novis build prog.novis -o out/app`.
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build -o out/app_flag_first prog.novis ) >/tmp/novis_build_o_flag_first.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -ne 0 ]] || [[ ! -x "$BUILD_TMP/out/app_flag_first" ]]; then
+        echo "build with -o before the file did not produce the artifact" >&2
+        cat /tmp/novis_build_o_flag_first.out >&2
+        exit 1
+    fi
+    if grep -q "artifact ran" /tmp/novis_build_o_flag_first.out; then
+        echo "build with -o before the file ran the program" >&2
+        cat /tmp/novis_build_o_flag_first.out >&2
+        exit 1
+    fi
+
+    # The source path ends up in a comment in the generated C++. A path with
+    # a newline in it used to end that comment and turn the rest of the
+    # path into code, so the build of such a file failed with a compiler
+    # error about a name the user never wrote.
+    nl_name=$'weird\nname.novis'
+    printf 'print("newline path ok")\n' >"$BUILD_TMP/$nl_name"
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build "$nl_name" -o out/app_nl ) >/tmp/novis_build_o_nl.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -ne 0 ]] || [[ ! -x "$BUILD_TMP/out/app_nl" ]]; then
+        echo "build of a file whose path contains a newline should still work" >&2
+        cat /tmp/novis_build_o_nl.out >&2
+        exit 1
+    fi
+    nl_out="$("$BUILD_TMP/out/app_nl")"
+    if [[ "$nl_out" != "newline path ok" ]]; then
+        echo "the artifact built from a path with a newline did not run correctly: '$nl_out'" >&2
+        exit 1
+    fi
+
+    # A failed build must not leave a half-written artifact behind: a
+    # truncated file at the requested path would look like a success.
+    cat >"$BUILD_TMP/broken.novis" <<'BROKENEOF'
+fn broken(x: int) -> int:
+    return x +
+BROKENEOF
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build broken.novis -o broken_out/app ) >/tmp/novis_build_o_broken.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -eq 0 ]]; then
+        echo "a build of a broken program should fail" >&2
+        exit 1
+    fi
+    if [[ -e "$BUILD_TMP/broken_out/app" ]]; then
+        echo "a failed build left an artifact behind at the requested path" >&2
+        exit 1
+    fi
+
+    # A failed rebuild must not throw away the binary that worked. The
+    # build used to write straight to the requested path, so a compile
+    # error left the user without a program at all.
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build prog.novis -o keep/app ) >/tmp/novis_build_o_keep.out 2>&1
+    if [[ ! -x "$BUILD_TMP/keep/app" ]]; then
+        echo "the build did not produce the artifact that has to be kept" >&2
+        cat /tmp/novis_build_o_keep.out >&2
+        exit 1
+    fi
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build broken.novis -o keep/app ) >/tmp/novis_build_o_keep_fail.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -eq 0 ]]; then
+        echo "a build of a broken program should fail" >&2
+        exit 1
+    fi
+    if [[ ! -x "$BUILD_TMP/keep/app" ]]; then
+        echo "a failed rebuild destroyed the artifact of the previous build" >&2
+        exit 1
+    fi
+    kept_out="$("$BUILD_TMP/keep/app")"
+    if [[ "$kept_out" != "artifact ran" ]]; then
+        echo "the artifact kept over a failed rebuild does not run correctly: '$kept_out'" >&2
+        exit 1
+    fi
+
+    # A compiler that exits 0 without writing anything is not a successful
+    # build: the command would report an artifact that is not there.
+    cat >"$BUILD_TMP/quiet-cxx" <<'QUIETEOF'
+#!/usr/bin/env bash
+exit 0
+QUIETEOF
+    chmod +x "$BUILD_TMP/quiet-cxx"
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$BUILD_TMP/quiet-cxx" \
+        "$NOVIS" build prog.novis -o quiet/app ) >/tmp/novis_build_o_quiet.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -eq 0 ]]; then
+        echo "a compiler that produced nothing should not be a successful build" >&2
+        cat /tmp/novis_build_o_quiet.out >&2
+        exit 1
+    fi
+    if grep -q "^built " /tmp/novis_build_o_quiet.out; then
+        echo "the build reported an artifact it did not produce" >&2
+        cat /tmp/novis_build_o_quiet.out >&2
+        exit 1
+    fi
+    if [[ -e "$BUILD_TMP/quiet/app" ]]; then
+        echo "the build left an artifact behind that the compiler never wrote" >&2
+        exit 1
+    fi
+
+    # A compiler that writes a file the user cannot run has not
+    # produced the artifact that was asked for. The build fails and the
+    # binary of an earlier build stays where it is.
+    cat >"$BUILD_TMP/noexec-cxx" <<'NOEXECEOF'
+#!/usr/bin/env bash
+# Write the output file the command asked for, but not as a program.
+out=""
+prev=""
+for a in "$@"; do
+    if [[ "$prev" == "-o" ]]; then out="$a"; fi
+    prev="$a"
+done
+printf 'not a program\n' >"$out"
+exit 0
+NOEXECEOF
+    chmod +x "$BUILD_TMP/noexec-cxx"
+    # The build targets the path that already holds the binary of the
+    # earlier build: a compiler that writes something that cannot be run
+    # must not take that binary with it.
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$BUILD_TMP/noexec-cxx" \
+        "$NOVIS" build prog.novis -o keep/app ) >/tmp/novis_build_o_noexec.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -eq 0 ]]; then
+        echo "a compiler that produced no program should not be a successful build" >&2
+        cat /tmp/novis_build_o_noexec.out >&2
+        exit 1
+    fi
+    if [[ ! -x "$BUILD_TMP/keep/app" ]]; then
+        echo "a build that produced no program destroyed the artifact of the previous build" >&2
+        cat /tmp/novis_build_o_noexec.out >&2
+        exit 1
+    fi
+    kept_out="$("$BUILD_TMP/keep/app")"
+    if [[ "$kept_out" != "artifact ran" ]]; then
+        echo "the artifact kept over a failed rebuild does not run correctly: '$kept_out'" >&2
+        cat /tmp/novis_build_o_noexec.out >&2
+        exit 1
+    fi
+
+    # A path whose parent cannot be created has to say so. The compiler
+    # would only report that the path does not exist, which does not tell
+    # the user that a file is in the way.
+    printf 'not a directory\n' >"$BUILD_TMP/blocker"
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build prog.novis -o blocker/app ) >/tmp/novis_build_o_blocked.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -eq 0 ]]; then
+        echo "a build into a path that cannot hold the artifact should fail" >&2
+        cat /tmp/novis_build_o_blocked.out >&2
+        exit 1
+    fi
+    if ! grep -q "output directory" /tmp/novis_build_o_blocked.out; then
+        echo "the build should say that the output directory cannot be created" >&2
+        cat /tmp/novis_build_o_blocked.out >&2
+        exit 1
+    fi
+else
+    echo "novis tests: skipping the build -o check (no C++ compiler found)" >&2
 fi
 
 # -- Structs + Dict literals (Phase-1 of zynta web framework) -------------
