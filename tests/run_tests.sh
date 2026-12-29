@@ -432,6 +432,28 @@ PROGEOF
         exit 1
     fi
 
+    # The source path ends up in a comment in the generated C++. A path with
+    # a newline in it used to end that comment and turn the rest of the
+    # path into code, so the build of such a file failed with a compiler
+    # error about a name the user never wrote.
+    nl_name=$'weird\nname.novis'
+    printf 'print("newline path ok")\n' >"$BUILD_TMP/$nl_name"
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build "$nl_name" -o out/app_nl ) >/tmp/novis_build_o_nl.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -ne 0 ]] || [[ ! -x "$BUILD_TMP/out/app_nl" ]]; then
+        echo "build of a file whose path contains a newline should still work" >&2
+        cat /tmp/novis_build_o_nl.out >&2
+        exit 1
+    fi
+    nl_out="$("$BUILD_TMP/out/app_nl")"
+    if [[ "$nl_out" != "newline path ok" ]]; then
+        echo "the artifact built from a path with a newline did not run correctly: '$nl_out'" >&2
+        exit 1
+    fi
+
     # A failed build must not leave a half-written artifact behind: a
     # truncated file at the requested path would look like a success.
     cat >"$BUILD_TMP/broken.novis" <<'BROKENEOF'
