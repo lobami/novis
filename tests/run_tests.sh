@@ -637,6 +637,92 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     wait $STATUS_PID 2>/dev/null || true
 fi
 
+# -- zynta HEAD: the app has to be asked the way the GET asks it -------
+# RFC 9110 §9.3.2 asks for the answer to a HEAD request to carry the
+# header fields the GET would have sent. The app below answers with the
+# request it was given, so the method the app saw shows up in the
+# answer: "GET" and "HEAD" are not the same number of bytes.
+if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
+    "$NOVIS" zynta-serve "$ROOT/tests/zynta_head_method.zynta" \
+        >/tmp/novis_zynta_head_method.log 2>&1 &
+    HEAD_PID=$!
+    for i in 1 2 3 4 5 6; do
+        if curl -s --max-time 1 http://127.0.0.1:8097/ >/dev/null 2>&1; then break; fi
+        sleep 0.5
+    done
+    # The length the GET reports and the length the HEAD reports have to
+    # be the same: the app produced one answer, and the HEAD request
+    # only left the content out.
+    get_len="$(curl -s -i --max-time 2 http://127.0.0.1:8097/ \
+        | grep -i '^content-length:' | tr -d '\r' | awk '{print $2}' || true)"
+    head_len="$(curl -s -I --max-time 2 http://127.0.0.1:8097/ \
+        | grep -i '^content-length:' | tr -d '\r' | awk '{print $2}' || true)"
+    if [[ -z "$get_len" || "$get_len" == "0" ]]; then
+        echo "zynta GET / did not report a content length: $get_len" >&2
+        cat /tmp/novis_zynta_head_method.log >&2
+        kill $HEAD_PID 2>/dev/null || true
+        exit 1
+    fi
+    if [[ "$head_len" != "$get_len" ]]; then
+        echo "zynta HEAD / reported $head_len, the GET reported $get_len" >&2
+        cat /tmp/novis_zynta_head_method.log >&2
+        kill $HEAD_PID 2>/dev/null || true
+        exit 1
+    fi
+    # The bytes of the HEAD answer are read raw: a client that asks for
+    # the headers only must not get the content of the GET, and curl
+    # cannot show that (it never reads a body for a HEAD request).
+    #
+    # /dev/tcp is a bash extension. A shell without it would abort the
+    # whole script on the failed redirection (a redirection error on a
+    # special builtin ends a non-interactive shell), so the check only
+    # runs where the shell can do it -- the length check above already
+    # pins the behaviour everywhere else.
+    head_raw=""
+    if [[ -n "${BASH_VERSION:-}" ]] && exec 3<>/dev/tcp/127.0.0.1/8097 2>/dev/null; then
+        printf 'HEAD / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n' >&3
+        line=""
+        while IFS= read -r -t 3 line || [[ -n "$line" ]]; do
+            head_raw+="$line"$'\n'
+            line=""
+        done <&3
+        exec 3<&-
+    fi
+    if [[ -n "${BASH_VERSION:-}" ]]; then
+        if [[ -z "$head_raw" ]]; then
+            echo "zynta HEAD / did not answer at all" >&2
+            cat /tmp/novis_zynta_head_method.log >&2
+            kill $HEAD_PID 2>/dev/null || true
+            exit 1
+        fi
+        if [[ "$head_raw" != *"200 OK"* ]]; then
+            echo "zynta HEAD / status line mismatch: $head_raw" >&2
+            cat /tmp/novis_zynta_head_method.log >&2
+            kill $HEAD_PID 2>/dev/null || true
+            exit 1
+        fi
+        if [[ "$head_raw" == *'"ok":true'* ]]; then
+            echo "zynta HEAD / carried the content of the GET" >&2
+            kill $HEAD_PID 2>/dev/null || true
+            exit 1
+        fi
+    fi
+    # The Allow header of a wrong method has to name HEAD as well: the
+    # path answers a HEAD request with the headers of its GET
+    # (RFC 9110 §9.3.2), so HEAD is one of the methods it supports
+    # (RFC 9110 §15.5.6).
+    allow="$(curl -s -i --max-time 2 -X POST http://127.0.0.1:8097/ \
+        | grep -i '^allow:' | tr -d '\r' || true)"
+    if [[ "$allow" != *"HEAD"* ]]; then
+        echo "zynta 405 response did not name HEAD in the Allow header: $allow" >&2
+        cat /tmp/novis_zynta_head_method.log >&2
+        kill $HEAD_PID 2>/dev/null || true
+        exit 1
+    fi
+    kill $HEAD_PID 2>/dev/null || true
+    wait $HEAD_PID 2>/dev/null || true
+fi
+
 # -- Wasm backend (smoke: must run the driver without crashing) -----------
 # The Wasm pipeline is more involved than the others (needs a wasm32
 # toolchain with libcxx). On the dev box it won't actually produce a

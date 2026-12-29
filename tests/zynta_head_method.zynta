@@ -1,0 +1,14 @@
+# An app used by the HEAD regression test.
+#
+# The handler answers with the request it was given, so the method the
+# app saw shows up in the answer: "GET" and "HEAD" are not the same
+# number of bytes. RFC 9110 §9.3.2 asks for the answer to a HEAD
+# request to carry the header fields the GET would have sent, so the
+# app has to be asked the way the GET asks it -- otherwise the two
+# answers describe two different resources.
+fn index(req: dict) -> dict:
+    return {"req": req, "ok": true}
+
+app: int = zynta_app_new()
+zynta_route(app, "GET", "/", index)
+zynta_run(app, "127.0.0.1", 8097)
