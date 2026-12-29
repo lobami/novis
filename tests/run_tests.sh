@@ -480,6 +480,82 @@ BROKENEOF
         echo "a failed build left an artifact behind at the requested path" >&2
         exit 1
     fi
+
+    # A failed rebuild must not throw away the binary that worked. The
+    # build used to write straight to the requested path, so a compile
+    # error left the user without a program at all.
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build prog.novis -o keep/app ) >/tmp/novis_build_o_keep.out 2>&1
+    if [[ ! -x "$BUILD_TMP/keep/app" ]]; then
+        echo "the build did not produce the artifact that has to be kept" >&2
+        cat /tmp/novis_build_o_keep.out >&2
+        exit 1
+    fi
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build broken.novis -o keep/app ) >/tmp/novis_build_o_keep_fail.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -eq 0 ]]; then
+        echo "a build of a broken program should fail" >&2
+        exit 1
+    fi
+    if [[ ! -x "$BUILD_TMP/keep/app" ]]; then
+        echo "a failed rebuild destroyed the artifact of the previous build" >&2
+        exit 1
+    fi
+    kept_out="$("$BUILD_TMP/keep/app")"
+    if [[ "$kept_out" != "artifact ran" ]]; then
+        echo "the artifact kept over a failed rebuild does not run correctly: '$kept_out'" >&2
+        exit 1
+    fi
+
+    # A compiler that exits 0 without writing anything is not a successful
+    # build: the command would report an artifact that is not there.
+    cat >"$BUILD_TMP/quiet-cxx" <<'QUIETEOF'
+#!/usr/bin/env bash
+exit 0
+QUIETEOF
+    chmod +x "$BUILD_TMP/quiet-cxx"
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$BUILD_TMP/quiet-cxx" \
+        "$NOVIS" build prog.novis -o quiet/app ) >/tmp/novis_build_o_quiet.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -eq 0 ]]; then
+        echo "a compiler that produced nothing should not be a successful build" >&2
+        cat /tmp/novis_build_o_quiet.out >&2
+        exit 1
+    fi
+    if grep -q "^built " /tmp/novis_build_o_quiet.out; then
+        echo "the build reported an artifact it did not produce" >&2
+        cat /tmp/novis_build_o_quiet.out >&2
+        exit 1
+    fi
+    if [[ -e "$BUILD_TMP/quiet/app" ]]; then
+        echo "the build left an artifact behind that the compiler never wrote" >&2
+        exit 1
+    fi
+
+    # A path whose parent cannot be created has to say so. The compiler
+    # would only report that the path does not exist, which does not tell
+    # the user that a file is in the way.
+    printf 'not a directory\n' >"$BUILD_TMP/blocker"
+    set +e
+    ( cd "$BUILD_TMP" && NOVIS_CXX="$NOVIS_NATIVE_CXX" \
+        "$NOVIS" build prog.novis -o blocker/app ) >/tmp/novis_build_o_blocked.out 2>&1
+    rc=$?
+    set -e
+    if [[ "$rc" -eq 0 ]]; then
+        echo "a build into a path that cannot hold the artifact should fail" >&2
+        cat /tmp/novis_build_o_blocked.out >&2
+        exit 1
+    fi
+    if ! grep -q "output directory" /tmp/novis_build_o_blocked.out; then
+        echo "the build should say that the output directory cannot be created" >&2
+        cat /tmp/novis_build_o_blocked.out >&2
+        exit 1
+    fi
 else
     echo "novis tests: skipping the build -o check (no C++ compiler found)" >&2
 fi

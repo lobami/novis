@@ -18,6 +18,8 @@
 #include <utility>
 #include <stdexcept>
 #include <algorithm>
+#include <cerrno>
+#include <cstring>
 #include <set>
 #include <map>
 #include <unistd.h>
@@ -524,6 +526,62 @@ private:
     }
 };
 
+namespace {
+
+// Create the parent directories of the requested output path. A directory
+// that cannot be created is reported: the compiler would otherwise fail
+// with a "no such file or directory" that does not say which directory is
+// the problem, and a path that cannot hold a directory cannot hold the
+// artifact either.
+inline void create_parent_directories(const std::string& output_path) {
+    std::size_t slash = output_path.find_last_of('/');
+    if (slash == std::string::npos) return;
+    std::string parent = output_path.substr(0, slash);
+    if (parent.empty()) return;
+    std::string acc;
+    std::size_t pos = 0;
+    if (parent[0] == '/') {
+        acc = "/";
+        pos = 1;
+    }
+    while (pos <= parent.size()) {
+        std::size_t next = parent.find('/', pos);
+        std::string part = parent.substr(
+            pos, next == std::string::npos ? std::string::npos : next - pos);
+        if (!part.empty()) {
+            if (!acc.empty() && acc != "/") acc += "/";
+            acc += part;
+            if (::mkdir(acc.c_str(), 0777) != 0) {
+                if (errno != EEXIST) {
+                    throw std::runtime_error(
+                        "cannot create the output directory " + acc + ": " + std::strerror(errno));
+                }
+                // Something is already there. It has to be a directory: a
+                // file in the way cannot hold the artifact, and the
+                // compiler would only say that the path does not exist.
+                struct stat st;
+                if (::stat(acc.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+                    throw std::runtime_error(
+                        "cannot create the output directory " + acc + ": a file is in the way");
+                }
+            }
+        }
+        if (next == std::string::npos) break;
+        pos = next + 1;
+    }
+}
+
+// True when the compiler left a real program behind. An empty file is not
+// a program: a compiler that exits 0 without writing anything must not be
+// reported as a successful build.
+inline bool artifact_was_produced(const std::string& path) {
+    struct stat st;
+    if (::stat(path.c_str(), &st) != 0) return false;
+    return st.st_size > 0;
+}
+
+}  // namespace
+
 class NativeDriver {
 public:
     static std::string build(const std::string& source,
@@ -565,14 +623,18 @@ public:
         // The scratch binary is a temporary file as well. It is removed on
         // every path, including the ones where the toolchain turns out to
         // be missing or the compiler cannot be started: without this the
-        // file would stay behind in /tmp as a zero-byte leftover. When the
-        // caller asks for the artifact at a given path, that path is the
-        // caller's file and is not owned here.
+        // file would stay behind in /tmp as a zero-byte leftover. The same
+        // guard owns the temporary file the requested artifact is compiled
+        // into, so a failed build never leaves that one behind either.
         struct BinaryGuard {
             std::string path;
             bool owned = false;
             ~BinaryGuard() { if (owned) std::remove(path.c_str()); }
         } binary_guard;
+        // Where the finished artifact has to end up. For the scratch build
+        // this is the temporary binary itself; for a build with an output
+        // path it is the path the caller asked for.
+        std::string final_path;
         if (output_path.empty()) {
             char bin_tmpl[] = "/tmp/novis_bin_XXXXXX";
             fd = mkstemp(bin_tmpl);
@@ -581,28 +643,36 @@ public:
             bin_path = bin_tmpl;
             binary_guard.path = bin_path;
             binary_guard.owned = true;
+            final_path = bin_path;
         } else {
             // The parent directory of the requested path may not exist
             // yet: `zynta build` asks for `build/app`, and the contract of
             // the command is that the artifact appears there.
-            std::string parent = output_path;
-            std::size_t slash = parent.find_last_of('/');
-            if (slash != std::string::npos && slash > 0) {
-                parent = parent.substr(0, slash);
-                std::string acc;
-                std::size_t pos = 0;
-                while (pos < parent.size()) {
-                    std::size_t next = parent.find('/', pos);
-                    std::string part = parent.substr(
-                        pos, next == std::string::npos ? std::string::npos : next - pos);
-                    acc += part;
-                    ::mkdir(acc.c_str(), 0777);
-                    if (next == std::string::npos) break;
-                    acc += "/";
-                    pos = next + 1;
-                }
+            create_parent_directories(output_path);
+            // The artifact is compiled into a temporary file next to the
+            // target and moved into place afterwards. A build that fails
+            // then leaves the artifact of an earlier build alone instead
+            // of destroying the last working binary, and a half-written
+            // file never appears under the requested name.
+            std::string dir = ".";
+            std::size_t slash = output_path.find_last_of('/');
+            if (slash != std::string::npos) {
+                dir = (slash == 0) ? "/" : output_path.substr(0, slash);
             }
-            bin_path = output_path;
+            std::string tmpl = dir + "/.novis_build_XXXXXX";
+            std::vector<char> tmpl_buf(tmpl.begin(), tmpl.end());
+            tmpl_buf.push_back('\0');
+            fd = mkstemps(tmpl_buf.data(), 0);
+            if (fd < 0) throw std::runtime_error("cannot create a temporary file next to " + output_path);
+            close(fd);
+            // The compiler creates the file itself: the artifact has to
+            // end up with the permissions of a program, not with those of
+            // a private temporary file.
+            ::unlink(tmpl_buf.data());
+            bin_path = tmpl_buf.data();
+            binary_guard.path = bin_path;
+            binary_guard.owned = true;
+            final_path = output_path;
         }
 
         // Honor NOVIS_LINK env var: comma-separated list of opt-in bindings.
@@ -648,18 +718,37 @@ public:
             // A failed compile must not leave a half-written artifact
             // behind: the caller asked for a binary at a known path, and
             // a truncated file there would look like a successful build.
-            // Either way the scratch file has to go: a temporary binary
-            // that failed to compile is a zero-byte file in /tmp, and a
-            // requested output path must not keep a truncated artifact.
+            // Only the temporary file is removed here: an artifact of an
+            // earlier build stays where it is, so a broken rebuild does
+            // not throw away the last working binary.
             std::remove(bin_path.c_str());
             // Carry the compiler's own exit code so the driver can propagate
             // it instead of collapsing every compile failure into 1.
             throw novis_toolchain::CompileFailed(
                 "native compile failed:\n" + compiler_output, rc);
         }
+        // The compiler claims success, but a compiler that produces
+        // nothing is not a successful build: the caller asked for a
+        // program at a known path and there has to be one there.
+        if (!artifact_was_produced(bin_path)) {
+            std::remove(bin_path.c_str());
+            throw std::runtime_error(
+                "the compiler reported success but produced no artifact at " + final_path);
+        }
+        if (final_path != bin_path) {
+            // Move the finished artifact onto the requested path. The
+            // rename is atomic, so the path holds either the artifact of
+            // the earlier build or the new one, never a half-written file.
+            if (std::rename(bin_path.c_str(), final_path.c_str()) != 0) {
+                std::string reason = std::strerror(errno);
+                std::remove(bin_path.c_str());
+                throw std::runtime_error(
+                    "cannot write the artifact to " + final_path + ": " + reason);
+            }
+        }
         // The scratch binary has to outlive this call: the caller runs it
         // and removes it afterwards. From here on it is the caller's file.
         binary_guard.owned = false;
-        return bin_path;
+        return final_path;
     }
 };
