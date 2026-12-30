@@ -53,6 +53,7 @@ namespace zynta_runtime {
 
 inline zynta::ValuePtr to_zynta(const ::Value& v);
 inline ::Value from_zynta(const zynta::ValuePtr& v);
+inline ::Value from_zynta_list(const zynta::ValuePtr& v);
 
 // The route table: one row per registered (app_handle, method, path, fn).
 // fn_name is the novis function name to call.
@@ -164,24 +165,13 @@ inline ::Value from_zynta(const zynta::ValuePtr& v) {
             return ::Value{std::move(s)};
         }
         case zynta::Value::Kind::Array: {
-            // Recursive: from_zynta is recursive on each element.
-            // But the novis Value variant doesn't carry std::vector<Value> —
-            // we represent arrays of unknown shape as a Tensor with 1-D
-            // shape. The user can iterate it with Tensor primitives.
-            const auto& a = std::get<std::vector<zynta::ValuePtr>>(v->data);
-            ::Tensor t;
-            t.data.reserve(a.size());
-            for (const auto& item : a) {
-                if (item && item->kind == zynta::Value::Kind::Double) {
-                    t.data.push_back(std::get<double>(item->data));
-                } else if (item && item->kind == zynta::Value::Kind::Int) {
-                    t.data.push_back((double)std::get<int64_t>(item->data));
-                } else {
-                    t.data.push_back(0.0);
-                }
-            }
-            t.shape = {t.data.size()};
-            return ::Value{std::move(t)};
+            // An array keeps the kind of every element. It used to be
+            // flattened into a numeric Tensor, which silently replaced
+            // every non-numeric element with 0.0 — a JSON array of
+            // strings or booleans lost its data on the way into novis.
+            // A novis list holds values of any kind, so the elements
+            // are carried over one by one.
+            return from_zynta_list(v);
         }
         case zynta::Value::Kind::Dict: {
             // Build a ::Dict with type-erased shared_ptr<void> values.
@@ -237,12 +227,21 @@ inline int zynta_route(int app, const std::string& method,
     return 0;
 }
 
-// Convert a novis Dict back into a JSON object string we can ship to the
-// zynta HTTP server's req.json_body. We do this by serialising the novis
-// Dict to a zynta::ValuePtr and then calling zynta::json_stringify on it.
+// Convert a novis Dict (or list) back into a JSON string. We do this
+// by serialising the novis value to a zynta::ValuePtr and then calling
+// zynta::json_stringify on it.
+//
+// A list is accepted next to a dict because zynta_json_parse() returns a
+// list when the JSON document is an array, and the round trip has to give
+// that array back instead of dropping it.
 inline std::string novis_dict_to_json(const ::Value& v) {
     if (auto* dp = std::get_if<::DictPtr>(&v)) {
         if (!*dp) return "{}";
+        zynta::ValuePtr zv = to_zynta(v);
+        return zynta::json_stringify(zv, zynta::JsonStyle::Compact);
+    }
+    if (auto* lp = std::get_if<::ListPtr>(&v)) {
+        if (!*lp) return "[]";
         zynta::ValuePtr zv = to_zynta(v);
         return zynta::json_stringify(zv, zynta::JsonStyle::Compact);
     }

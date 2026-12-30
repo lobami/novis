@@ -1083,6 +1083,54 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     wait $DECODE_PID 2>/dev/null || true
 fi
 
+# -- zynta JSON arrays keep the kind of every element -------------------
+# A JSON array crosses the zynta -> novis value bridge as a list of
+# values, not as a numeric tensor. The bridge used to flatten the array
+# and replace every string and every boolean with 0, so the data was
+# lost on the way in without any error being raised.
+if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
+    # The builtin level: parse a document with a mixed array and write it
+    # back. The elements have to keep their kind on both sides.
+    out="$("$NOVIS" run "$ROOT/tests/zynta_json_kinds.novis" 2>&1)" || {
+        echo "zynta_json_kinds.novis failed:" >&2
+        echo "$out" >&2
+        exit 1
+    }
+    expected_json_kinds=$'{b: [1, x, true]}\n{"b":[1,"x",true]}\n{"tags":["a","b"]}\n{"m":[[1,2],[3,"x"]]}\n3\n[1, x, true]\n[1,"x",true]'
+    if [[ "$out" != "$expected_json_kinds" ]]; then
+        echo "zynta JSON array kinds mismatch: $out" >&2
+        exit 1
+    fi
+
+    # The same thing over HTTP: the parsed request body is handed to the
+    # handler, and the handler hands it back. A string element has to
+    # arrive as a string, not as 0.
+    "$NOVIS" zynta-serve "$ROOT/tests/zynta_json_kinds.zynta" \
+        >/tmp/novis_zynta_json_kinds.log 2>&1 &
+    JSON_KINDS_PID=$!
+    for i in 1 2 3 4 5 6; do
+        if curl -s --max-time 1 -X POST -H 'Content-Type: application/json' \
+            -d '{}' http://127.0.0.1:8093/echo >/dev/null 2>&1; then break; fi
+        sleep 0.5
+    done
+    body="$(curl -s --max-time 2 -X POST -H 'Content-Type: application/json' \
+        -d '{"tags":["a","b"],"n":1}' http://127.0.0.1:8093/echo || true)"
+    if [[ "$body" != *'"tags":["a","b"]'* ]]; then
+        echo "zynta did not keep the kind of the JSON array elements: $body" >&2
+        cat /tmp/novis_zynta_json_kinds.log >&2
+        kill $JSON_KINDS_PID 2>/dev/null || true
+        exit 1
+    fi
+    if [[ "$body" == *'"tags":[0,0]'* ]]; then
+        echo "zynta flattened the JSON array into numbers: $body" >&2
+        cat /tmp/novis_zynta_json_kinds.log >&2
+        kill $JSON_KINDS_PID 2>/dev/null || true
+        exit 1
+    fi
+    kill $JSON_KINDS_PID 2>/dev/null || true
+    wait $JSON_KINDS_PID 2>/dev/null || true
+fi
+
 # -- Wasm backend (smoke: must run the driver without crashing) -----------
 # The Wasm pipeline is more involved than the others (needs a wasm32
 # toolchain with libcxx). On the dev box it won't actually produce a

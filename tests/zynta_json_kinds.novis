@@ -1,0 +1,21 @@
+# A JSON array must keep the kind of every element when it crosses
+# the zynta -> novis value bridge. The bridge used to flatten an array
+# into a numeric tensor, which silently replaced every string and every
+# boolean with 0. The data was lost on the way in and no error was
+# raised, so the corruption only showed up in the response.
+
+mixed: dict = zynta_json_parse("{\"b\": [1, \"x\", true]}")
+print(mixed)
+print(zynta_json_stringify(mixed))
+
+strings: dict = zynta_json_parse("{\"tags\": [\"a\", \"b\"]}")
+print(zynta_json_stringify(strings))
+
+nested: dict = zynta_json_parse("{\"m\": [[1, 2], [3, \"x\"]]}")
+print(zynta_json_stringify(nested))
+
+# A JSON document that is an array at the top level is a list.
+top: list = zynta_json_parse("[1, \"x\", true]")
+print(len(top))
+print(top)
+print(zynta_json_stringify(top))

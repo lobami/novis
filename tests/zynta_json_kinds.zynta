@@ -1,0 +1,12 @@
+# An app used by the JSON-array-fidelity regression test.
+#
+# The route handler returns the parsed request, so the test can look at
+# the "json" field of the request and see whether the elements of a
+# JSON array kept their kind. A string element used to arrive as the
+# number 0.
+fn echo(req: dict) -> dict:
+    return {"got": req}
+
+app: int = zynta_app_new()
+zynta_route(app, "POST", "/echo", echo)
+zynta_run(app, "127.0.0.1", 8093)
