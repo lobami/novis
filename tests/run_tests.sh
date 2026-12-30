@@ -1131,6 +1131,59 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     wait $JSON_KINDS_PID 2>/dev/null || true
 fi
 
+# -- zynta JSON unicode escapes (surrogate pairs) ------------------------
+# A JSON body can spell a character outside the Basic Multilingual Plane
+# with a surrogate pair. The parser used to encode each half of the pair
+# on its own, so the character came back as two invalid three byte
+# sequences (ED A0 BD ED B8 80) instead of the four byte sequence
+# F0 9F 98 80 the code point needs.
+if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
+    # The builtin level: parse a document with a surrogate pair and write
+    # it back. The bytes have to be the exact UTF-8 of the code point.
+    out="$("$NOVIS" run "$ROOT/tests/zynta_json_unicode.novis" 2>&1)" || {
+        echo "zynta_json_unicode.novis failed:" >&2
+        echo "$out" >&2
+        exit 1
+    }
+    expected_json_unicode=$'{"name":"\xf0\x9f\x98\x80"}\n{"name":"\xef\xbf\xbd"}\n{"name":"\xc3\xa9"}'
+    if [[ "$out" != "$expected_json_unicode" ]]; then
+        echo "zynta JSON unicode escape mismatch: $out" >&2
+        exit 1
+    fi
+
+    # The same thing over HTTP: the body is parsed by the zynta server
+    # and handed to the handler, and the answer has to come back as the
+    # exact UTF-8 bytes of the character.
+    "$NOVIS" zynta-serve "$ROOT/tests/zynta_json_unicode.zynta" \
+        >/tmp/novis_zynta_json_unicode.log 2>&1 &
+    JSON_UNICODE_PID=$!
+    for i in 1 2 3 4 5 6; do
+        if curl -s --max-time 1 -X POST -H 'Content-Type: application/json' \
+            -d '{}' http://127.0.0.1:8094/echo >/dev/null 2>&1; then break; fi
+        sleep 0.5
+    done
+    body="$(curl -s --max-time 2 -X POST -H 'Content-Type: application/json' \
+        -d '{"name":"\ud83d\ude00"}' http://127.0.0.1:8094/echo || true)"
+    # The parsed body comes back in the "json" field of the request, so
+    # the answer has to hold the four byte sequence F0 9F 98 80.
+    if [[ "$body" != *$'{"name":"\xf0\x9f\x98\x80"}'* ]]; then
+        echo "zynta did not decode the surrogate pair over HTTP: $body" >&2
+        cat /tmp/novis_zynta_json_unicode.log >&2
+        kill $JSON_UNICODE_PID 2>/dev/null || true
+        exit 1
+    fi
+    # The halves of the pair must not show up as the invalid three byte
+    # sequences ED A0 BD and ED B8 80 that the old parser produced.
+    if [[ "$body" == *$'\xed\xa0\xbd'* || "$body" == *$'\xed\xb8\x80'* ]]; then
+        echo "zynta echoed the halves of the surrogate pair separately: $body" >&2
+        cat /tmp/novis_zynta_json_unicode.log >&2
+        kill $JSON_UNICODE_PID 2>/dev/null || true
+        exit 1
+    fi
+    kill $JSON_UNICODE_PID 2>/dev/null || true
+    wait $JSON_UNICODE_PID 2>/dev/null || true
+fi
+
 # -- Wasm backend (smoke: must run the driver without crashing) -----------
 # The Wasm pipeline is more involved than the others (needs a wasm32
 # toolchain with libcxx). On the dev box it won't actually produce a

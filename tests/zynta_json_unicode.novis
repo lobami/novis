@@ -1,0 +1,22 @@
+# A JSON document can spell a character outside the Basic Multilingual
+# Plane with a surrogate pair: two \u escapes that stand for one code
+# point. The zynta JSON parser used to encode each half of the pair on
+# its own, so U+1F600 came out as two invalid three byte sequences
+# (ED A0 BD ED B8 80) instead of the four byte sequence F0 9F 98 80 the
+# code point actually needs. The bytes were not valid UTF-8 at all.
+#
+# The escapes carry a doubled backslash on purpose: a novis string
+# literal has no \u escape of its own, so a single backslash would be
+# swallowed before the JSON parser ever saw the escape.
+
+pair: dict = zynta_json_parse("{\"name\":\"\\ud83d\\ude00\"}")
+print(zynta_json_stringify(pair))
+
+# An unpaired half has no UTF-8 encoding at all, so it becomes the
+# replacement character instead of a broken byte sequence.
+lone: dict = zynta_json_parse("{\"name\":\"\\ud83d\"}")
+print(zynta_json_stringify(lone))
+
+# A code unit inside the Basic Multilingual Plane is a single escape.
+bmp: dict = zynta_json_parse("{\"name\":\"\\u00e9\"}")
+print(zynta_json_stringify(bmp))

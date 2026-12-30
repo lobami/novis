@@ -1,0 +1,11 @@
+# An app used by the JSON unicode-escape regression test.
+#
+# The route handler returns the parsed request, so the test can post a
+# body that spells a character outside the Basic Multilingual Plane
+# with a surrogate pair and look at the bytes that come back.
+fn echo(req: dict) -> dict:
+    return {"got": req}
+
+app: int = zynta_app_new()
+zynta_route(app, "POST", "/echo", echo)
+zynta_run(app, "127.0.0.1", 8094)
