@@ -1,0 +1,11 @@
+# An app used by the malformed-JSON-body regression test.
+#
+# The route handler echoes what it received, so the test can tell
+# whether the request was dispatched at all: a body that cannot be
+# parsed has to be rejected by the server before the handler runs.
+fn echo(req: dict) -> dict:
+    return {"echoed": req}
+
+app: int = zynta_app_new()
+zynta_route(app, "POST", "/echo", echo)
+zynta_run(app, "127.0.0.1", 8096)

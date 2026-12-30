@@ -1008,6 +1008,70 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     wait $HEAD_PID 2>/dev/null || true
 fi
 
+# -- zynta request body: a broken JSON body is a bad request ----------
+# A request whose Content-Type says the body is JSON but whose body
+# cannot be parsed is a malformed request. The server has to reject it
+# with a 400 before the router runs, so the novis handler is never
+# called: the handler would otherwise run on a body the client never
+# sent (the null body the server used to hand it).
+#
+# The app below echoes the request it was given, so the answer tells
+# whether the handler ran at all: a dispatched request answers with the
+# echoed request, a rejected one answers with the error.
+if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
+    "$NOVIS" zynta-serve "$ROOT/tests/zynta_json_body.zynta" \
+        >/tmp/novis_zynta_json_body.log 2>&1 &
+    JSONBODY_PID=$!
+    for i in 1 2 3 4 5 6; do
+        if curl -s --max-time 1 http://127.0.0.1:8096/ >/dev/null 2>&1; then break; fi
+        sleep 0.5
+    done
+    # A body that cannot be parsed is answered with a 400 that names the
+    # malformed body, and the handler is not dispatched.
+    code="$(curl -s -o /tmp/novis_zynta_json_body.out -w '%{http_code}' --max-time 2 \
+        -X POST -H 'Content-Type: application/json' \
+        -d '{"name":"alice","age":01}' http://127.0.0.1:8096/echo)"
+    got="$(cat /tmp/novis_zynta_json_body.out)"
+    if [[ "$code" != "400" ]]; then
+        echo "zynta malformed JSON body should be a 400, got $code: $got" >&2
+        cat /tmp/novis_zynta_json_body.log >&2
+        kill $JSONBODY_PID 2>/dev/null || true
+        exit 1
+    fi
+    if [[ "$got" != *'malformed JSON body'* ]]; then
+        echo "zynta malformed JSON body should say what is wrong: $got" >&2
+        cat /tmp/novis_zynta_json_body.log >&2
+        kill $JSONBODY_PID 2>/dev/null || true
+        exit 1
+    fi
+    if [[ "$got" == *'"echoed"'* ]]; then
+        echo "zynta dispatched a malformed JSON body to the handler: $got" >&2
+        cat /tmp/novis_zynta_json_body.log >&2
+        kill $JSONBODY_PID 2>/dev/null || true
+        exit 1
+    fi
+    # A valid body is still parsed and still reaches the handler: the
+    # answer carries the parsed fields.
+    code="$(curl -s -o /tmp/novis_zynta_json_body_ok.out -w '%{http_code}' --max-time 2 \
+        -X POST -H 'Content-Type: application/json' \
+        -d '{"name":"alice","age":30}' http://127.0.0.1:8096/echo)"
+    got="$(cat /tmp/novis_zynta_json_body_ok.out)"
+    if [[ "$code" != "200" ]]; then
+        echo "zynta valid JSON body should be a 200, got $code: $got" >&2
+        cat /tmp/novis_zynta_json_body.log >&2
+        kill $JSONBODY_PID 2>/dev/null || true
+        exit 1
+    fi
+    if [[ "$got" != *'"name":"alice"'* ]] || [[ "$got" != *'"age":30'* ]]; then
+        echo "zynta valid JSON body did not reach the handler parsed: $got" >&2
+        cat /tmp/novis_zynta_json_body.log >&2
+        kill $JSONBODY_PID 2>/dev/null || true
+        exit 1
+    fi
+    kill $JSONBODY_PID 2>/dev/null || true
+    wait $JSONBODY_PID 2>/dev/null || true
+fi
+
 # -- zynta request target: an encoded path has to reach the route -------
 # A client that percent-encodes a path segment means the resource the
 # decoded path names: "GET /hello%20world" asks for "/hello world".
