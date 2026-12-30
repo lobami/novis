@@ -245,7 +245,8 @@ private:
         return user_types_.count(name) || interfaces_.count(name) ||
                is_builtin_generic_family(name) || name == "Error" ||
                name == "dict" || name == "Dict" ||
-               name == "list" || name == "List";
+               name == "list" || name == "List" ||
+               name == "json" || name == "Json";
     }
 
     static bool is_builtin_generic_family(const std::string& name) {
@@ -273,7 +274,30 @@ private:
         if (to.kind == CheckedType::Kind::Decimal &&
             (from.kind == CheckedType::Kind::Int || from.kind == CheckedType::Kind::Float32)) return true;
         if (to.kind == CheckedType::Kind::GenericParam || from.kind == CheckedType::Kind::GenericParam) return true;
+        // A parsed JSON document is an object or an array, so a "json"
+        // value fits a dict as well as a list (and the other way
+        // round, so a dict literal can be stored in a "json" variable).
+        if (from.kind == CheckedType::Kind::Custom && to.kind == CheckedType::Kind::Custom) {
+            if (is_json_type(from.name) && (is_dict_type(to.name) || is_list_type(to.name))) {
+                return true;
+            }
+            if (is_json_type(to.name) && (is_dict_type(from.name) || is_list_type(from.name))) {
+                return true;
+            }
+        }
         return false;
+    }
+
+    static bool is_dict_type(const std::string& name) {
+        return name == "dict" || name == "Dict";
+    }
+
+    static bool is_list_type(const std::string& name) {
+        return name == "list" || name == "List";
+    }
+
+    static bool is_json_type(const std::string& name) {
+        return name == "json" || name == "Json";
     }
 
     static CheckedType common_numeric(const CheckedType& a, const CheckedType& b) {
@@ -473,7 +497,11 @@ private:
         }
         if (name == "zynta_json_parse") {
             require_arity(name, args, 1);
-            return CheckedType(CheckedType::Kind::Custom, "dict");
+            // A JSON document is either an object or an array, so the
+            // result is a "json" value: it fits a dict as well as a
+            // list. The runtime picks the container that matches the
+            // document, so the static type has to allow both.
+            return CheckedType(CheckedType::Kind::Custom, "json");
         }
         if (name == "zynta_json_stringify") {
             require_arity(name, args, 1);
