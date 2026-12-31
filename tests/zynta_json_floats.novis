@@ -1,0 +1,7 @@
+# A floating point number has to be written as the shortest spelling that
+# reads back unchanged. The JSON writer used to spell every double with
+# 17 significant digits, so 0.1 came out as "0.10000000000000001", and it
+# used to follow the locale of the process, so under a locale with a comma
+# as the decimal separator it wrote "0,1", which is not JSON at all.
+d: dict = {"price": 0.1, "amount": 1.5}
+print(zynta_json_stringify(d))

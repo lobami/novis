@@ -1,0 +1,10 @@
+# An app used by the JSON float-spelling regression test.
+#
+# The route handler returns a document with floating point numbers, so the
+# test can see how the JSON writer spells them in the response body.
+fn prices(req: dict) -> dict:
+    return {"price": 0.1, "amount": 1.5}
+
+app: int = zynta_app_new()
+zynta_route(app, "GET", "/prices", prices)
+zynta_run(app, "127.0.0.1", 8101)
