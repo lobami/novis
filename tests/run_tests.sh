@@ -1313,14 +1313,17 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
         # The framing itself is gone: what reached the handler holds no
         # chunk size and no line break. The body of the answer is the
         # part that is looked at, not the whole answer - the header
-        # block always holds line breaks. A body that still carried its
-        # framing would hold a carriage return, because the framing
-        # ends every chunk with one.
+        # block always holds line breaks. The framing ends every chunk
+        # with a line break, and the answer holds the request as JSON,
+        # so the line break of a body that still carries its framing
+        # shows up as an escaped one.
         chunked_answer_body="${chunked_raw#*$'\r\n\r\n'}"
-        if [[ "$chunked_answer_body" == *$'\r'* ]]; then
+        if [[ "$chunked_answer_body" == *$'\r'* ]] || \
+           [[ "$chunked_answer_body" == *'\r\n'* ]]; then
             echo "zynta handed the raw chunk framing to the handler: $chunked_answer_body" >&2
             cat /tmp/novis_zynta_chunked_body.log >&2
             kill $CHUNKED_PID 2>/dev/null || true
+            wait $CHUNKED_PID 2>/dev/null || true
             exit 1
         fi
     fi
