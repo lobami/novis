@@ -1264,23 +1264,68 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
         if curl -s --max-time 1 http://127.0.0.1:8100/ >/dev/null 2>&1; then break; fi
         sleep 0.5
     done
-    # A body sent with the chunked coding has to be decoded and delivered.
-    code="$(printf '%s' '{"name":"alice","age":30}' | \
-        curl -s -o /tmp/novis_zynta_chunked_body.out -w '%{http_code}' --max-time 2 \
-        -X POST -H 'Transfer-Encoding: chunked' -H 'Content-Type: application/json' \
-        --data-binary @- http://127.0.0.1:8100/echo)"
-    got="$(cat /tmp/novis_zynta_chunked_body.out)"
-    if [[ "$code" != "200" ]]; then
-        echo "zynta chunked body should be a 200, got $code: $got" >&2
-        cat /tmp/novis_zynta_chunked_body.log >&2
-        kill $CHUNKED_PID 2>/dev/null || true
-        exit 1
+    # A body sent with the chunked coding has to be decoded and
+    # delivered.
+    #
+    # The request is written raw on purpose: the chunked framing is the
+    # thing under test, and a client library decides for itself whether
+    # it frames the body with a length or with chunks.
+    #
+    # /dev/tcp is a bash extension: a shell without it would abort the
+    # whole script on the failed redirection, so the check only runs
+    # where the shell can do it.
+    chunked_body='{"name":"alice","age":30}'
+    chunked_raw=""
+    if [[ -n "${BASH_VERSION:-}" ]] && { exec 3<>/dev/tcp/127.0.0.1/8100; } 2>/dev/null; then
+        {
+            printf 'POST /echo HTTP/1.1\r\n'
+            printf 'Host: 127.0.0.1\r\n'
+            printf 'Content-Type: application/json\r\n'
+            printf 'Transfer-Encoding: chunked\r\n'
+            printf '\r\n'
+            printf '%x\r\n' "${#chunked_body}"
+            printf '%s\r\n' "$chunked_body"
+            printf '0\r\n\r\n'
+        } >&3
+        while IFS= read -r -t 3 line || [[ -n "$line" ]]; do
+            chunked_raw+="$line"$'\n'
+            line=""
+        done <&3
+        exec 3<&-
     fi
-    if [[ "$got" != *'"name":"alice"'* ]] || [[ "$got" != *'"age":30'* ]]; then
-        echo "zynta chunked body did not reach the handler parsed: $got" >&2
-        cat /tmp/novis_zynta_chunked_body.log >&2
-        kill $CHUNKED_PID 2>/dev/null || true
-        exit 1
+    if [[ -n "${BASH_VERSION:-}" ]]; then
+        if [[ "$chunked_raw" != *"200 OK"* ]]; then
+            echo "zynta chunked body should be a 200: $chunked_raw" >&2
+            cat /tmp/novis_zynta_chunked_body.log >&2
+            kill $CHUNKED_PID 2>/dev/null || true
+            exit 1
+        fi
+        # The echoed body has to be the decoded body and not the raw
+        # framing: the framing carries the same characters as the
+        # payload, so a check for a part of the payload alone would
+        # pass on a body that was never decoded.
+        if [[ "$chunked_raw" != *'"body":"{\"name\":\"alice\",\"age\":30}"'* ]]; then
+            echo "zynta chunked body did not reach the handler decoded: $chunked_raw" >&2
+            cat /tmp/novis_zynta_chunked_body.log >&2
+            kill $CHUNKED_PID 2>/dev/null || true
+            exit 1
+        fi
+        # The framing itself is gone: what reached the handler holds no
+        # chunk size and no line break. The body of the answer is the
+        # part that is looked at, not the whole answer - the header
+        # block always holds line breaks. The framing ends every chunk
+        # with a line break, and the answer holds the request as JSON,
+        # so the line break of a body that still carries its framing
+        # shows up as an escaped one.
+        chunked_answer_body="${chunked_raw#*$'\r\n\r\n'}"
+        if [[ "$chunked_answer_body" == *$'\r'* ]] || \
+           [[ "$chunked_answer_body" == *'\r\n'* ]]; then
+            echo "zynta handed the raw chunk framing to the handler: $chunked_answer_body" >&2
+            cat /tmp/novis_zynta_chunked_body.log >&2
+            kill $CHUNKED_PID 2>/dev/null || true
+            wait $CHUNKED_PID 2>/dev/null || true
+            exit 1
+        fi
     fi
     # A body that is framed with a coding the server does not understand
     # is refused (RFC 9112 §6.1).
