@@ -1195,12 +1195,15 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     wait $JSON_KINDS_PID 2>/dev/null || true
 fi
 
-# -- zynta JSON unicode escapes (surrogate pairs) ------------------------
+# -- zynta JSON float spelling ------------------------------------------
 # A double in a JSON document has to be written as the shortest spelling
 # that reads back unchanged. The writer used to spell every double with 17
 # significant digits, so 0.1 came out as "0.10000000000000001", and it
 # followed the locale of the process, so under a locale with a comma as the
-# decimal separator it wrote "0,1", which is not JSON at all.
+# decimal separator it wrote "0,1", which is not JSON at all. The locale
+# part is covered by the zynta repository (tests/test_json_double_writer.cpp);
+# this block covers the flow a user of the framework touches: an app that
+# returns a float, over HTTP.
 if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     # The builtin level: a document with floating point numbers has to be
     # written with the shortest spellings.
@@ -1227,13 +1230,11 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     body="$(curl -s --max-time 2 http://127.0.0.1:8101/prices || true)"
     kill $JSON_FLOATS_PID 2>/dev/null || true
     wait $JSON_FLOATS_PID 2>/dev/null || true
-    if [[ "$body" != *'"price":0.1'* ]]; then
+    # The whole body is compared, so a spelling with 17 significant digits
+    # ("0.10000000000000001") cannot pass as "0.1" through a substring
+    # check.
+    if [[ "$body" != "$expected_json_floats" ]]; then
         echo "zynta did not write the float with its shortest spelling: $body" >&2
-        cat /tmp/novis_zynta_json_floats.log >&2
-        exit 1
-    fi
-    if [[ "$body" == *'0.10000000000000001'* ]]; then
-        echo "zynta wrote the float with 17 significant digits: $body" >&2
         cat /tmp/novis_zynta_json_floats.log >&2
         exit 1
     fi
