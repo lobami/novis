@@ -1196,6 +1196,50 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
 fi
 
 # -- zynta JSON unicode escapes (surrogate pairs) ------------------------
+# A double in a JSON document has to be written as the shortest spelling
+# that reads back unchanged. The writer used to spell every double with 17
+# significant digits, so 0.1 came out as "0.10000000000000001", and it
+# followed the locale of the process, so under a locale with a comma as the
+# decimal separator it wrote "0,1", which is not JSON at all.
+if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
+    # The builtin level: a document with floating point numbers has to be
+    # written with the shortest spellings.
+    out="$("$NOVIS" run "$ROOT/tests/zynta_json_floats.novis" 2>&1)" || {
+        echo "zynta_json_floats.novis failed:" >&2
+        echo "$out" >&2
+        exit 1
+    }
+    expected_json_floats='{"amount":1.5,"price":0.1}'
+    if [[ "$out" != "$expected_json_floats" ]]; then
+        echo "zynta JSON float spelling mismatch: $out" >&2
+        exit 1
+    fi
+
+    # The same thing over HTTP: the response body of an app that returns a
+    # float has to carry the same spelling.
+    "$NOVIS" zynta-serve "$ROOT/tests/zynta_json_floats.zynta" \
+        >/tmp/novis_zynta_json_floats.log 2>&1 &
+    JSON_FLOATS_PID=$!
+    for i in 1 2 3 4 5 6; do
+        if curl -s --max-time 1 http://127.0.0.1:8101/prices >/dev/null 2>&1; then break; fi
+        sleep 0.5
+    done
+    body="$(curl -s --max-time 2 http://127.0.0.1:8101/prices || true)"
+    kill $JSON_FLOATS_PID 2>/dev/null || true
+    wait $JSON_FLOATS_PID 2>/dev/null || true
+    if [[ "$body" != *'"price":0.1'* ]]; then
+        echo "zynta did not write the float with its shortest spelling: $body" >&2
+        cat /tmp/novis_zynta_json_floats.log >&2
+        exit 1
+    fi
+    if [[ "$body" == *'0.10000000000000001'* ]]; then
+        echo "zynta wrote the float with 17 significant digits: $body" >&2
+        cat /tmp/novis_zynta_json_floats.log >&2
+        exit 1
+    fi
+fi
+
+# -- zynta JSON unicode escapes (surrogate pairs) ------------------------
 # A JSON body can spell a character outside the Basic Multilingual Plane
 # with a surrogate pair. The parser used to encode each half of the pair
 # on its own, so the character came back as two invalid three byte
