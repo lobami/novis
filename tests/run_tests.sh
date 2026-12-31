@@ -1311,15 +1311,18 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
             exit 1
         fi
         # The framing itself is gone: what reached the handler holds no
-        # chunk size and no line break.
-        case "$chunked_raw" in
-            *'\r\n'*)
-                echo "zynta handed the raw chunk framing to the handler: $chunked_raw" >&2
-                cat /tmp/novis_zynta_chunked_body.log >&2
-                kill $CHUNKED_PID 2>/dev/null || true
-                exit 1
-                ;;
-        esac
+        # chunk size and no line break. The body of the answer is the
+        # part that is looked at, not the whole answer - the header
+        # block always holds line breaks. A body that still carried its
+        # framing would hold a carriage return, because the framing
+        # ends every chunk with one.
+        chunked_answer_body="${chunked_raw#*$'\r\n\r\n'}"
+        if [[ "$chunked_answer_body" == *$'\r'* ]]; then
+            echo "zynta handed the raw chunk framing to the handler: $chunked_answer_body" >&2
+            cat /tmp/novis_zynta_chunked_body.log >&2
+            kill $CHUNKED_PID 2>/dev/null || true
+            exit 1
+        fi
     fi
     # A body that is framed with a coding the server does not understand
     # is refused (RFC 9112 §6.1).
