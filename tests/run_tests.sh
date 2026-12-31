@@ -1248,6 +1248,75 @@ if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
     wait $JSON_UNICODE_PID 2>/dev/null || true
 fi
 
+# -- zynta request body: a chunked body has to reach the handler ------
+# A client that does not know the length of the body it sends frames it
+# with the chunked transfer coding (RFC 9112 §7.1). The server has to
+# decode that framing and hand the body to the novis handler, otherwise
+# the request is answered with an error and the handler never runs.
+#
+# The app below echoes the request it was given, so the answer tells
+# whether the body arrived: the echoed request carries the body.
+if "$NOVIS" --help 2>&1 | grep -q zynta-serve; then
+    "$NOVIS" zynta-serve "$ROOT/tests/zynta_chunked_body.zynta" \
+        >/tmp/novis_zynta_chunked_body.log 2>&1 &
+    CHUNKED_PID=$!
+    for i in 1 2 3 4 5 6; do
+        if curl -s --max-time 1 http://127.0.0.1:8100/ >/dev/null 2>&1; then break; fi
+        sleep 0.5
+    done
+    # A body sent with the chunked coding has to be decoded and delivered.
+    code="$(printf '%s' '{"name":"alice","age":30}' | \
+        curl -s -o /tmp/novis_zynta_chunked_body.out -w '%{http_code}' --max-time 2 \
+        -X POST -H 'Transfer-Encoding: chunked' -H 'Content-Type: application/json' \
+        --data-binary @- http://127.0.0.1:8100/echo)"
+    got="$(cat /tmp/novis_zynta_chunked_body.out)"
+    if [[ "$code" != "200" ]]; then
+        echo "zynta chunked body should be a 200, got $code: $got" >&2
+        cat /tmp/novis_zynta_chunked_body.log >&2
+        kill $CHUNKED_PID 2>/dev/null || true
+        exit 1
+    fi
+    if [[ "$got" != *'"name":"alice"'* ]] || [[ "$got" != *'"age":30'* ]]; then
+        echo "zynta chunked body did not reach the handler parsed: $got" >&2
+        cat /tmp/novis_zynta_chunked_body.log >&2
+        kill $CHUNKED_PID 2>/dev/null || true
+        exit 1
+    fi
+    # A body that is framed with a coding the server does not understand
+    # is refused (RFC 9112 §6.1).
+    #
+    # The request is written raw on purpose: curl adds a Content-Length
+    # next to the Transfer-Encoding header, and a request that carries
+    # both is a smuggling attempt that the server refuses with a 400
+    # before the coding is even looked at (RFC 9112 §6.1). The check
+    # here is about the coding, so the request carries only the
+    # Transfer-Encoding header.
+    #
+    # /dev/tcp is a bash extension: a shell without it would abort the
+    # whole script on the failed redirection, so the check only runs
+    # where the shell can do it.
+    gzip_raw=""
+    if [[ -n "${BASH_VERSION:-}" ]] && { exec 3<>/dev/tcp/127.0.0.1/8100; } 2>/dev/null; then
+        printf 'POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: gzip\r\n\r\n' >&3
+        line=""
+        while IFS= read -r -t 3 line || [[ -n "$line" ]]; do
+            gzip_raw+="$line"$'\n'
+            line=""
+        done <&3
+        exec 3<&-
+    fi
+    if [[ -n "${BASH_VERSION:-}" ]]; then
+        if [[ "$gzip_raw" != *"501"* ]]; then
+            echo "zynta unknown transfer coding should be a 501: $gzip_raw" >&2
+            cat /tmp/novis_zynta_chunked_body.log >&2
+            kill $CHUNKED_PID 2>/dev/null || true
+            exit 1
+        fi
+    fi
+    kill $CHUNKED_PID 2>/dev/null || true
+    wait $CHUNKED_PID 2>/dev/null || true
+fi
+
 # -- Wasm backend (smoke: must run the driver without crashing) -----------
 # The Wasm pipeline is more involved than the others (needs a wasm32
 # toolchain with libcxx). On the dev box it won't actually produce a

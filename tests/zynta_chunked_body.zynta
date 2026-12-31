@@ -1,0 +1,11 @@
+# An app used by the chunked-body regression test.
+#
+# The route handler echoes what it received, so the test can tell whether
+# a body that was framed with the chunked transfer coding was decoded and
+# delivered to the handler.
+fn echo(req: dict) -> dict:
+    return {"echoed": req}
+
+app: int = zynta_app_new()
+zynta_route(app, "POST", "/echo", echo)
+zynta_run(app, "127.0.0.1", 8100)
